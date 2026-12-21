@@ -1,0 +1,481 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Conduit so far, explained</title>
+<meta name="claude:search" content="A plain-language, illustrated walkthrough of the first three weeks of the Conduit payment engine: the project setup, the payments API with its status rules, and protection against double charges. Includes two small interactive demos (a payment status simulator and a repeated-tap demo), a test summary and copyable commands. Styled like a clean technical field guide with a pale green-grey page and teal and orange accents.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;800&family=Source+Sans+3:wght@400;600&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+/* Plan: field guide. One column of prose, a wide illustration under every idea.
+   Tokens: paper, ink, teal (system), orange (warning / blocked), violet (provider). */
+:root{
+  --paper:#f2f6f4; --card:#ffffff; --ink:#13201e; --soft:#4d5f5b; --line:#d3dfdb;
+  --teal:#0b6b63; --orange:#c2410c; --violet:#5b4bb7; --tealbg:#d8efeb; --orangebg:#fbe3d6;
+  --disp:"Bricolage Grotesque","Trebuchet MS",sans-serif; --body:"Source Sans 3",system-ui,sans-serif; --mono:"JetBrains Mono",ui-monospace,monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --paper:#0e1816; --card:#17231f; --ink:#e6f0ed; --soft:#9fb3ad; --line:#2b3d38;
+  --teal:#4fc4b8; --orange:#ff9a66; --violet:#a99cff; --tealbg:#143733; --orangebg:#3d2216; color-scheme:dark;}}
+:root[data-theme="dark"]{
+  --paper:#0e1816; --card:#17231f; --ink:#e6f0ed; --soft:#9fb3ad; --line:#2b3d38;
+  --teal:#4fc4b8; --orange:#ff9a66; --violet:#a99cff; --tealbg:#143733; --orangebg:#3d2216; color-scheme:dark;}
+
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--paper);color:var(--ink);font:18px/1.6 var(--body);overflow-x:clip}
+.wrap{max-width:1040px;margin:0 auto;padding:0 max(20px,4vw)}
+h1,h2,h3{font-family:var(--disp);line-height:1.08;text-wrap:balance;margin:0 0 12px}
+h1{font-size:clamp(36px,6vw,60px);font-weight:800}
+h2{font-size:clamp(28px,4vw,38px);font-weight:800}
+h3{font-size:20px;font-weight:600}
+p{margin:0 0 14px;max-width:66ch}
+.soft{color:var(--soft)}
+code{font:500 15px var(--mono);background:var(--card);border:1px solid var(--line);padding:1px 6px;border-radius:5px;overflow-wrap:anywhere}
+section{padding:clamp(36px,6vw,72px) 0;border-top:1px solid var(--line)}
+.tag{display:inline-block;font:600 14px var(--body);letter-spacing:.04em;text-transform:uppercase;color:var(--teal);margin-bottom:8px}
+header{padding:clamp(32px,6vw,72px) 0 clamp(24px,4vw,48px)}
+.lead{font-size:21px}
+nav{display:flex;gap:6px 18px;flex-wrap:wrap;margin-top:22px;font-size:16px}
+nav a{color:var(--teal);font-weight:600;text-decoration:none;border-bottom:2px solid transparent}
+nav a:hover,nav a:focus-visible{border-color:var(--teal);outline:none}
+.fig{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:clamp(12px,2vw,24px);margin:26px 0}
+.fig svg{display:block;width:100%;height:auto}
+.fig figcaption,.cap{font-size:15px;color:var(--soft);margin-top:10px}
+svg text{font-family:var(--body);fill:var(--ink)}
+svg .mono{font-family:var(--mono)}
+.scroll{overflow-x:auto}.scroll>svg{min-width:560px}
+.grid3{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px;margin:22px 0}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px 20px}
+.card p{font-size:16px;margin:0}
+.big{font:800 40px var(--disp);color:var(--teal);line-height:1}
+.analogy{border-left:5px solid var(--violet);background:var(--card);padding:14px 18px;border-radius:4px 12px 12px 4px;margin:20px 0;max-width:70ch}
+.analogy b{color:var(--violet)}
+button{font:600 16px var(--body);min-height:44px;padding:8px 16px;border-radius:999px;border:2px solid var(--teal);background:transparent;color:var(--teal);cursor:pointer}
+button:hover{background:var(--tealbg)}
+button:focus-visible{outline:3px solid var(--violet);outline-offset:2px}
+button.warn{border-color:var(--orange);color:var(--orange)}button.warn:hover{background:var(--orangebg)}
+button.on{background:var(--teal);color:var(--paper)}
+.row{display:flex;flex-wrap:wrap;gap:10px;margin:14px 0}
+.log{list-style:none;margin:12px 0 0;padding:0;font:500 14px/1.5 var(--mono)}
+.log li{padding:6px 10px;border-radius:8px;margin-bottom:6px;background:var(--tealbg)}
+.log li.no{background:var(--orangebg)}
+.status{display:inline-block;font:600 15px var(--mono);background:var(--teal);color:var(--paper);padding:2px 12px;border-radius:999px}
+table{border-collapse:collapse;width:100%;font-size:16px}
+th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600;color:var(--soft);font-size:14px}
+td.n{font:600 18px var(--disp);color:var(--teal);white-space:nowrap}
+pre{margin:0;font:500 14px/1.55 var(--mono);overflow-x:auto;background:var(--ink);color:var(--paper);padding:14px 16px;border-radius:12px}
+.cmd{position:relative;margin:12px 0}.cmd button{position:absolute;top:8px;right:8px;min-height:32px;padding:2px 12px;font-size:14px;background:var(--paper)}
+.tree{font:500 14px/1.7 var(--mono)}
+.tree b{color:var(--teal)}
+.todo{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.todo div{border:2px dashed var(--line);border-radius:12px;padding:12px 14px;font-size:16px}
+.todo b{display:block;font-family:var(--disp);color:var(--soft)}
+footer{padding:28px 0 48px;color:var(--soft);font-size:15px;border-top:1px solid var(--line)}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+.pulse{animation:pulse 1.6s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.45}}
+.node rect{fill:var(--paper);stroke:var(--ink);stroke-width:1.5;transition:fill .25s}
+.node.cur rect{fill:var(--teal);stroke:var(--teal)}
+.node.cur text{fill:var(--paper);font-weight:600}
+.arr{fill:none;stroke:var(--soft);stroke-width:2}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <span class="tag">Conduit · weeks 1 to 3 · explained</span>
+  <h1>A payment engine that never charges the same customer twice</h1>
+  <p class="lead">Conduit sits between a shop's checkout and the companies that actually move money. So far you have built its foundation, the rules for a payment's life, and the guard against double charges. Everything runs on your laptop with a pretend payment company, so no real money is involved.</p>
+  <nav aria-label="Sections"><a href="#big">The big picture</a><a href="#w1">Week 1 · Foundation</a><a href="#w2">Week 2 · Payments</a><a href="#w3">Week 3 · No double charges</a><a href="#tests">Proof</a><a href="#try">Try it</a><a href="#next">Next</a></nav>
+</header>
+
+<section id="big" style="border-top:0;padding-top:8px">
+  <span class="tag">The big picture</span>
+  <h2>Think of Conduit as a careful cashier</h2>
+  <div class="analogy"><b>Analogy.</b> A shopper hands money to a cashier. The cashier never loses the receipt, never charges twice if the shopper taps the screen twice, and refuses silly requests like refunding something that was never paid for. Conduit is that cashier, written as a web service.</div>
+  <p>A shop's website sends Conduit one request: "charge 129.99 dollars". Conduit checks the request, asks a payment provider to approve it, remembers everything in a database, and answers. Right now the provider is a stand-in called <b>Mock</b> that you can make slow or broken on purpose.</p>
+
+  <figure class="fig scroll">
+  <svg viewBox="0 0 880 330" role="img" aria-label="A checkout sends a request to Conduit, which asks the Mock provider and stores results in Postgres and Redis">
+    <defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--teal)"/></marker></defs>
+    <!-- phone -->
+    <rect x="20" y="60" width="110" height="200" rx="18" fill="var(--ink)"/>
+    <rect x="28" y="76" width="94" height="168" rx="10" fill="var(--paper)"/>
+    <text x="75" y="106" font-size="13" text-anchor="middle">Order #4821</text>
+    <text x="75" y="136" font-size="19" font-weight="700" text-anchor="middle">$129.99</text>
+    <rect x="42" y="182" width="66" height="34" rx="17" fill="var(--teal)"/><text x="75" y="204" font-size="14" font-weight="600" text-anchor="middle" style="fill:var(--paper)">Pay</text>
+    <text x="75" y="290" font-size="14" text-anchor="middle" class="soft">Shop checkout</text>
+    <!-- arrows -->
+    <path d="M132 150 H238" stroke="var(--teal)" stroke-width="3" fill="none" marker-end="url(#a1)"/>
+    <text x="185" y="136" font-size="13" text-anchor="middle">1. "charge me"</text>
+    <path d="M582 150 H688" stroke="var(--violet)" stroke-width="3" fill="none" marker-end="url(#a1)"/>
+    <text x="635" y="136" font-size="13" text-anchor="middle">3. "approve it"</text>
+    <path d="M688 190 H582" stroke="var(--violet)" stroke-width="3" fill="none" stroke-dasharray="6 5" marker-end="url(#a1)"/>
+    <text x="635" y="212" font-size="13" text-anchor="middle">4. "approved"</text>
+    <!-- conduit -->
+    <rect x="240" y="30" width="340" height="250" rx="16" fill="var(--card)" stroke="var(--ink)" stroke-width="2"/>
+    <rect x="240" y="30" width="340" height="40" rx="16" fill="var(--ink)"/><rect x="240" y="54" width="340" height="16" fill="var(--ink)"/>
+    <text x="410" y="57" font-size="17" font-weight="800" text-anchor="middle" style="fill:var(--paper)">Conduit (your code)</text>
+    <g font-size="14">
+     <rect x="260" y="84" width="300" height="44" rx="8" fill="var(--tealbg)" stroke="var(--teal)"/><text x="410" y="104" text-anchor="middle" font-weight="600">Door guard (idempotency)</text><text x="410" y="120" font-size="12.5" text-anchor="middle" class="soft">"Have I seen this exact request before?"</text>
+     <rect x="260" y="138" width="300" height="44" rx="8" fill="var(--tealbg)" stroke="var(--teal)"/><text x="410" y="158" text-anchor="middle" font-weight="600">Rule book (state machine)</text><text x="410" y="174" font-size="12.5" text-anchor="middle" class="soft">"Is this step allowed right now?"</text>
+     <rect x="260" y="192" width="300" height="44" rx="8" fill="var(--tealbg)" stroke="var(--teal)"/><text x="410" y="212" text-anchor="middle" font-weight="600">Payment service</text><text x="410" y="228" font-size="12.5" text-anchor="middle" class="soft">Does the work and writes it down</text>
+    </g>
+    <text x="410" y="262" font-size="13" text-anchor="middle" class="soft">2. checks the request</text>
+    <!-- provider -->
+    <rect x="690" y="120" width="170" height="100" rx="12" fill="var(--card)" stroke="var(--violet)" stroke-width="2" stroke-dasharray="6 4"/>
+    <rect x="706" y="140" width="30" height="30" rx="7" fill="var(--violet)"/>
+    <text x="746" y="162" font-size="17" font-weight="600">Mock</text>
+    <text x="706" y="196" font-size="13" class="soft">pretend provider you</text><text x="706" y="212" font-size="13" class="soft">can slow down or break</text>
+    <!-- stores -->
+    <g transform="translate(280 304)"><ellipse cx="22" cy="0" rx="22" ry="6" fill="var(--teal)"/><rect x="0" y="0" width="44" height="14" fill="var(--teal)"/><ellipse cx="22" cy="14" rx="22" ry="6" fill="var(--teal)"/><text x="54" y="12" font-size="14">Postgres: the notebook that remembers</text></g>
+    <g transform="translate(590 296)"><rect width="22" height="22" rx="4" fill="var(--orange)"/><text x="30" y="16" font-size="14">Redis: the quick sticky note</text></g>
+    <path d="M410 280 V292" stroke="var(--soft)" stroke-width="2"/>
+  </svg>
+  <figcaption>The path of one payment. Numbers show the order of events.</figcaption>
+  </figure>
+</section>
+
+<section id="w1">
+  <span class="tag">Week 1</span>
+  <h2>The foundation: a project that starts with one command</h2>
+  <p>Before any payment logic, you need a place for it to live. Week 1 built that: a web server, two helper programs, a way to change the database safely, and an automatic checker.</p>
+
+  <figure class="fig scroll">
+  <svg viewBox="0 0 880 250" role="img" aria-label="Docker compose starts three containers: the API, Postgres and Redis">
+    <rect x="10" y="10" width="860" height="230" rx="16" fill="none" stroke="var(--soft)" stroke-width="2" stroke-dasharray="8 6"/>
+    <text x="30" y="40" font-size="15" font-weight="600">docker compose up  (one command starts all three)</text>
+    <g>
+     <rect x="40" y="70" width="240" height="140" rx="14" fill="var(--tealbg)" stroke="var(--teal)" stroke-width="2"/>
+     <text x="160" y="104" font-size="20" font-weight="800" text-anchor="middle">API</text>
+     <text x="160" y="130" font-size="14" text-anchor="middle">FastAPI web server</text>
+     <text x="160" y="152" font-size="14" text-anchor="middle" class="soft">talks to the outside</text>
+     <text x="160" y="190" font-size="13" text-anchor="middle" class="mono">localhost:8000</text>
+    </g>
+    <g>
+     <rect x="320" y="70" width="240" height="140" rx="14" fill="var(--card)" stroke="var(--ink)" stroke-width="2"/>
+     <ellipse cx="440" cy="100" rx="24" ry="7" fill="var(--teal)"/><rect x="416" y="100" width="48" height="18" fill="var(--teal)"/><ellipse cx="440" cy="118" rx="24" ry="7" fill="var(--teal)"/>
+     <text x="440" y="152" font-size="20" font-weight="800" text-anchor="middle">Postgres</text>
+     <text x="440" y="174" font-size="14" text-anchor="middle">permanent records</text>
+     <text x="440" y="196" font-size="13" text-anchor="middle" class="mono">localhost:5433</text>
+    </g>
+    <g>
+     <rect x="600" y="70" width="240" height="140" rx="14" fill="var(--card)" stroke="var(--ink)" stroke-width="2"/>
+          <rect x="708" y="92" width="24" height="24" rx="5" fill="var(--orange)"/>
+     <text x="720" y="152" font-size="20" font-weight="800" text-anchor="middle">Redis</text>
+     <text x="720" y="174" font-size="14" text-anchor="middle">fast short-term memory</text>
+     <text x="720" y="196" font-size="13" text-anchor="middle" class="mono">localhost:6379</text>
+    </g>
+    <path d="M282 140 H318" stroke="var(--soft)" stroke-width="3"/>
+    <path d="M562 140 H598" stroke="var(--soft)" stroke-width="3"/>
+    <path d="M160 70 V50 H720 V70" fill="none" stroke="var(--soft)" stroke-width="3"/>
+  </svg>
+  <figcaption>Port 5433 (not the usual 5432) because another program on your Mac already uses 5432.</figcaption>
+  </figure>
+
+  <div class="grid3">
+    <div class="card"><h3>Database changes with a history</h3><p>Alembic keeps numbered change files. They create the three tables (payments, payment events, idempotency keys) the same way on any machine, and can be undone.</p></div>
+    <div class="card"><h3>Money as whole numbers</h3><p>$129.99 is stored as <code>12999</code> cents. Decimals can drift by a fraction of a cent, and a payment system cannot allow that.</p></div>
+    <div class="card"><h3>An automatic checker</h3><p>GitHub Actions will run the style check, the database change check and every test each time you push code. It runs once the project is on GitHub.</p></div>
+  </div>
+
+  <div class="card">
+    <h3>Where things live</h3>
+    <div class="tree scroll"><pre style="background:transparent;color:var(--ink);padding:0">conduit/
+├─ <b>src/conduit/</b>
+│  ├─ main.py            builds the web app, maps errors to HTTP codes
+│  ├─ api/payments.py    the web addresses (endpoints)
+│  ├─ state_machine.py   the rule book for status changes
+│  ├─ services/payments.py   the work: create, capture, cancel, refund
+│  ├─ idempotency.py     the door guard against duplicates
+│  ├─ providers/         base interface + the Mock provider
+│  └─ models.py          the three database tables
+├─ <b>migrations/</b>         database change history
+├─ <b>tests/</b>              78 automatic checks
+├─ docker-compose.yml, Dockerfile, .github/workflows/ci.yml
+└─ README.md</pre></div>
+  </div>
+</section>
+
+<section id="w2">
+  <span class="tag">Week 2</span>
+  <h2>Payments: a life story with strict rules</h2>
+  <p>A payment is not just "paid or not paid". It moves through stages, and only some moves make sense. You cannot refund money that was never collected, and you cannot collect on a payment that was cancelled.</p>
+  <p>The file <code>state_machine.py</code> holds those rules in one place. Every status change in the whole project passes through it, so there is no back door.</p>
+
+  <div class="grid3">
+    <div class="card"><h3>Create</h3><p>Starts the payment, asks the provider to hold the money (<b>authorized</b>), or marks it <b>failed</b> if the provider says no.</p></div>
+    <div class="card"><h3>Capture</h3><p>Takes the held money for real. This is the stage that moves real money, so the tests hit it hardest.</p></div>
+    <div class="card"><h3>Cancel</h3><p>Lets go of held money before it is taken. Only possible before capture.</p></div>
+    <div class="card"><h3>Refund</h3><p>Gives money back after capture, in one go or in pieces. You can never refund more than what is left.</p></div>
+  </div>
+
+  <h3 style="margin-top:34px">Play with the rule book</h3>
+  <p>This is a live copy of the same rules the code uses. Start with an authorized payment of $10.00 and try things in the wrong order.</p>
+  <div class="fig">
+    <div class="scroll"><svg viewBox="0 0 640 230" role="img" aria-label="Payment status diagram with the current status highlighted" id="sm">
+      <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--soft)"/></marker></defs>
+      <g class="arr" marker-end="url(#ar)">
+        <path d="M110 55 H168"/><path d="M290 55 H348"/><path d="M460 55 H518"/>
+        <path d="M60 80 V150"/><path d="M200 80 Q130 120 100 150"/><path d="M230 80 V150"/>
+        <path d="M100 80 Q160 120 190 150" stroke-dasharray="4 4"/>
+        <path d="M420 80 L455 150"/><path d="M580 150 V80"/>
+      </g>
+      <g font-size="14" text-anchor="middle">
+        <g class="node" id="n-created"><rect x="10" y="30" width="100" height="50" rx="25"/><text x="60" y="60">created</text></g>
+        <g class="node" id="n-authorized"><rect x="170" y="30" width="120" height="50" rx="25"/><text x="230" y="60">authorized</text></g>
+        <g class="node" id="n-captured"><rect x="350" y="30" width="110" height="50" rx="25"/><text x="405" y="60">captured</text></g>
+        <g class="node" id="n-refunded"><rect x="520" y="30" width="100" height="50" rx="25"/><text x="570" y="60">refunded</text></g>
+        <g class="node" id="n-failed"><rect x="10" y="150" width="100" height="50" rx="25"/><text x="60" y="180">failed</text></g>
+        <g class="node" id="n-canceled"><rect x="170" y="150" width="120" height="50" rx="25"/><text x="230" y="180">canceled</text></g>
+        <g class="node" id="n-partially_refunded"><rect x="410" y="150" width="210" height="50" rx="25"/><text x="515" y="180">partially_refunded</text></g>
+      </g>
+    </svg></div>
+    <div style="margin-top:8px">Status now: <span class="status" id="stat">authorized</span> &nbsp; <span class="soft" id="money">$10.00 paid, $0.00 refunded</span></div>
+    <div class="row">
+      <button id="b-cap">Capture</button>
+      <button id="b-can" class="warn">Cancel</button>
+      <button id="b-r4">Refund $4.00</button>
+      <button id="b-rall">Refund the rest</button>
+      <button id="b-r99" class="warn">Refund $99.00</button>
+      <button id="b-new">New payment</button>
+      <button id="b-fail">New payment, provider says no</button>
+    </div>
+    <ul class="log" id="log" aria-live="polite"></ul>
+  </div>
+
+  <h3 style="margin-top:34px">The pretend provider</h3>
+  <p>Real providers cannot be told to fail on cue. Mock can. It has three controls, and later weeks use them to test what happens when a provider goes down.</p>
+  <figure class="fig scroll">
+  <svg viewBox="0 0 880 200" role="img" aria-label="Mock provider with a latency dial, a failure-rate dial and an on-off switch">
+    <rect x="10" y="10" width="860" height="180" rx="16" fill="none" stroke="var(--violet)" stroke-width="2" stroke-dasharray="6 4"/>
+    <text x="30" y="40" font-size="16" font-weight="600">Mock provider</text>
+    <g transform="translate(150 120)">
+      <circle r="48" fill="var(--card)" stroke="var(--ink)" stroke-width="2"/>
+      <path d="M-34 24 A42 42 0 1 1 34 24" fill="none" stroke="var(--line)" stroke-width="6" stroke-linecap="round"/>
+      <path d="M-34 24 A42 42 0 0 1 -6 -41" fill="none" stroke="var(--teal)" stroke-width="6" stroke-linecap="round"/>
+      <line x1="0" y1="0" x2="-14" y2="-30" stroke="var(--ink)" stroke-width="3" stroke-linecap="round"/><circle r="5" fill="var(--ink)"/>
+      <text y="76" font-size="15" text-anchor="middle" font-weight="600">Slowness</text>
+    </g>
+    <text x="150" y="212" font-size="13" text-anchor="middle" class="soft"></text>
+    <g transform="translate(430 120)">
+      <circle r="48" fill="var(--card)" stroke="var(--ink)" stroke-width="2"/>
+      <path d="M-34 24 A42 42 0 1 1 34 24" fill="none" stroke="var(--line)" stroke-width="6" stroke-linecap="round"/>
+      <path d="M-34 24 A42 42 0 1 1 30 -30" fill="none" stroke="var(--orange)" stroke-width="6" stroke-linecap="round"/>
+      <line x1="0" y1="0" x2="22" y2="-26" stroke="var(--ink)" stroke-width="3" stroke-linecap="round"/><circle r="5" fill="var(--ink)"/>
+      <text y="76" font-size="15" text-anchor="middle" font-weight="600">Decline chance</text>
+    </g>
+    <g transform="translate(710 120)">
+      <rect x="-40" y="-20" width="80" height="40" rx="20" fill="var(--orange)"/><circle cx="-20" cy="0" r="15" fill="var(--paper)"/>
+      <text y="50" font-size="15" text-anchor="middle" font-weight="600">Switch off</text>
+    </g>
+    <text x="260" y="95" font-size="14" class="soft">add a delay</text>
+    <text x="540" y="95" font-size="14" class="soft">refuse a share of payments</text>
+    <text x="780" y="95" font-size="14" class="soft">act as if down</text>
+  </svg>
+  <figcaption>In code: <code>latency_ms</code>, <code>failure_rate</code> and <code>down</code>. It also writes down every call it receives, so tests can check that a blocked refund never reached the provider.</figcaption>
+  </figure>
+</section>
+
+<section id="w3">
+  <span class="tag">Week 3</span>
+  <h2>No double charges, even when the shopper taps five times</h2>
+  <p>Phones lose signal, people double-tap, servers retry. The same request can arrive many times. Without protection, each copy would charge the customer.</p>
+  <div class="analogy"><b>Analogy.</b> The shop gives every order a unique ticket number, the <code>Idempotency-Key</code>. The first time Conduit sees a ticket it does the work and keeps the answer in a drawer. Next time the same ticket arrives, Conduit hands back the saved answer and does nothing new.</div>
+
+  <h3>Try it</h3>
+  <div class="fig">
+    <div class="row" role="group" aria-label="Protection mode">
+      <button id="m-with" class="on" aria-pressed="true">With Conduit's ticket check</button>
+      <button id="m-without" aria-pressed="false">Without any protection</button>
+      <button id="tap">Tap Pay 5 times</button>
+    </div>
+    <div id="taps" class="log" style="margin-top:6px"></div>
+    <div class="grid3" style="margin-bottom:0">
+      <div class="card"><div class="big" id="r-pay">1</div><p>payments created</p></div>
+      <div class="card"><div class="big" id="r-prov">1</div><p>calls to the provider</p></div>
+      <div class="card"><div class="big" id="r-cust" style="color:var(--teal)">charged once</div><p id="r-note">4 repeat taps got the saved answer</p></div>
+    </div>
+  </div>
+
+  <h3 style="margin-top:34px">Two layers of safety</h3>
+  <p>Conduit does not trust a single trick. If the first one slips, the second still holds.</p>
+  <figure class="fig scroll">
+  <svg viewBox="0 0 880 300" role="img" aria-label="Layer one is a Redis lock that lets one request in at a time. Layer two is a unique row in Postgres saved together with the payment.">
+    <defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--teal)"/></marker></defs>
+    <!-- requests -->
+    <g font-size="13">
+     <rect x="14" y="40" width="96" height="28" rx="14" fill="var(--card)" stroke="var(--ink)"/><text x="62" y="59" text-anchor="middle">request A</text>
+     <rect x="14" y="80" width="96" height="28" rx="14" fill="var(--card)" stroke="var(--ink)"/><text x="62" y="99" text-anchor="middle">request A again</text>
+     <rect x="14" y="120" width="96" height="28" rx="14" fill="var(--card)" stroke="var(--ink)"/><text x="62" y="139" text-anchor="middle">request A again</text>
+    </g>
+    <path d="M112 54 H198 M112 94 H198 M112 134 H198" stroke="var(--teal)" stroke-width="2" fill="none" marker-end="url(#a2)"/>
+    <!-- layer 1 -->
+    <rect x="200" y="20" width="250" height="260" rx="14" fill="var(--tealbg)" stroke="var(--teal)" stroke-width="2"/>
+    <text x="325" y="50" font-size="16" font-weight="800" text-anchor="middle">Layer 1 · Redis lock</text>
+    <g transform="translate(325 105)"><rect x="-22" y="0" width="44" height="34" rx="6" fill="var(--teal)"/><path d="M-13 0 V-12 A13 13 0 0 1 13 -12 V0" fill="none" stroke="var(--teal)" stroke-width="5"/><circle cy="17" r="5" fill="var(--paper)"/></g>
+    <text x="325" y="170" font-size="14" text-anchor="middle">Only one request per ticket</text><text x="325" y="190" font-size="14" text-anchor="middle">gets to work at a time.</text>
+    <text x="325" y="224" font-size="14" text-anchor="middle" class="soft">The others wait a moment,</text><text x="325" y="244" font-size="14" text-anchor="middle" class="soft">then take the saved answer.</text>
+    <path d="M452 150 H528" stroke="var(--teal)" stroke-width="3" fill="none" marker-end="url(#a2)"/>
+    <!-- layer 2 -->
+    <rect x="530" y="20" width="336" height="260" rx="14" fill="var(--orangebg)" stroke="var(--orange)" stroke-width="2"/>
+    <text x="698" y="50" font-size="16" font-weight="800" text-anchor="middle">Layer 2 · One row, one winner</text>
+    <g font-size="13.5">
+      <rect x="552" y="70" width="292" height="30" rx="6" fill="var(--card)" stroke="var(--ink)"/><text x="566" y="90" class="mono">payments  → pay_1a88… $129.99</text>
+      <rect x="552" y="106" width="292" height="30" rx="6" fill="var(--card)" stroke="var(--ink)"/><text x="566" y="126" class="mono">idempotency_keys → "order-1"</text>
+    </g>
+    <path d="M690 100 V106" stroke="var(--ink)" stroke-width="2"/>
+    <text x="698" y="164" font-size="14" text-anchor="middle">Both rows are saved in the same step.</text>
+    <text x="698" y="184" font-size="14" text-anchor="middle">The ticket column must be unique,</text><text x="698" y="204" font-size="14" text-anchor="middle">so the database itself refuses a second copy.</text>
+    <text x="698" y="242" font-size="14" text-anchor="middle" class="soft">If a lock ever expires mid-request,</text><text x="698" y="262" font-size="14" text-anchor="middle" class="soft">the loser undoes its work and replays the winner's.</text>
+  </svg>
+  <figcaption>The lock keeps things tidy and fast. The unique row is the real guarantee.</figcaption>
+  </figure>
+
+  <div class="grid3">
+    <div class="card"><h3>Same ticket, same request</h3><p>Returns the saved answer with the header <code>Idempotent-Replayed: true</code>. Field order in the request does not matter.</p></div>
+    <div class="card"><h3>Same ticket, different request</h3><p>Rejected with 422. Someone is reusing a ticket for something else, which is almost always a bug.</p></div>
+    <div class="card"><h3>Failed requests are not saved</h3><p>A refused refund wrote nothing, so the shopper can fix the problem and retry with the same ticket.</p></div>
+  </div>
+</section>
+
+<section id="tests">
+  <span class="tag">Proof</span>
+  <h2>78 automatic checks, all passing</h2>
+  <p>They ran against a lightweight test database, and again against a real Postgres in Docker. Both passed.</p>
+  <div class="card scroll">
+  <table>
+    <thead><tr><th>Checks</th><th>Group</th><th>What they prove</th></tr></thead>
+    <tbody>
+      <tr><td class="n">54</td><td>Rule book</td><td>Every allowed status change works. Every other pairing of statuses is refused. Finished payments (refunded, failed, canceled) cannot move again.</td></tr>
+      <tr><td class="n">16</td><td>Payments API</td><td>Create, look up, capture, cancel, refund and partial refund. A refund before capture is blocked before the provider is touched. Bad amounts and currencies are rejected.</td></tr>
+      <tr><td class="n">8</td><td>Double-charge guard</td><td>Repeat tickets replay. Different requests are refused. 50 identical requests sent at once create exactly one payment and one provider call.</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <figure class="fig scroll">
+  <svg viewBox="0 0 880 90" role="img" aria-label="Bar split of 78 tests: 54 rule book, 16 payments API, 8 double-charge guard">
+    <rect x="10" y="20" width="607" height="40" rx="6" fill="var(--teal)"/><text x="313" y="46" font-size="15" font-weight="600" text-anchor="middle" style="fill:var(--paper)">Rule book 54</text>
+    <rect x="621" y="20" width="180" height="40" rx="6" fill="var(--violet)"/><text x="711" y="46" font-size="15" font-weight="600" text-anchor="middle" style="fill:var(--paper)">API 16</text>
+    <rect x="805" y="20" width="65" height="40" rx="6" fill="var(--orange)"/><text x="837" y="46" font-size="15" font-weight="600" text-anchor="middle" style="fill:var(--paper)">8</text>
+    <text x="10" y="82" font-size="13" class="soft">Widths follow the counts: 54 + 16 + 8 = 78</text>
+  </svg>
+  </figure>
+</section>
+
+<section id="try">
+  <span class="tag">Try it yourself</span>
+  <h2>Run it and watch the guard work</h2>
+  <p>In a terminal, from the <code>conduit</code> folder (Docker Desktop must be running):</p>
+  <div class="cmd"><pre>docker compose up --build</pre><button data-copy="docker compose up --build">Copy</button></div>
+  <p>In a second terminal, create a payment. Run it twice and compare.</p>
+  <div class="cmd"><pre>curl -i -X POST localhost:8000/payments \
+  -H 'Idempotency-Key: order-1' -H 'content-type: application/json' \
+  -d '{"amount": 12999, "currency": "usd"}'</pre><button data-copy="curl -i -X POST localhost:8000/payments -H 'Idempotency-Key: order-1' -H 'content-type: application/json' -d '{&quot;amount&quot;: 12999, &quot;currency&quot;: &quot;usd&quot;}'">Copy</button></div>
+  <p>The second answer has the same payment id and an <code>idempotent-replayed: true</code> header. Capture it with <code>POST /payments/&lt;id&gt;/capture</code>, then look at the whole story with <code>GET /payments/&lt;id&gt;</code>. To run the tests:</p>
+  <div class="cmd"><pre>uv run pytest -q</pre><button data-copy="uv run pytest -q">Copy</button></div>
+</section>
+
+<section id="next">
+  <span class="tag">What is next</span>
+  <h2>Five weeks still to build</h2>
+  <div class="todo">
+    <div><b>Week 4</b>Real Stripe and Razorpay test accounts, signed webhooks. This is the first time you need test keys.</div>
+    <div><b>Week 5</b>The ledger: balanced money entries that always add up to zero.</div>
+    <div><b>Week 6</b>Smart routing and automatic failover when a provider is down.</div>
+    <div><b>Week 7</b>Nightly reconciliation and the merchant dashboard.</div>
+    <div><b>Week 8</b>Dashboards, load tests, AWS deploy, README and video.</div>
+  </div>
+</section>
+
+<footer>Conduit progress, weeks 1 to 3. All payments are pretend: no real providers, cards or money so far.</footer>
+</div>
+
+<script>
+const RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
+const $=id=>document.getElementById(id);
+const money=c=>'$'+(c/100).toFixed(2);
+
+/* ---- status simulator: same map as src/conduit/state_machine.py ---- */
+const ALLOWED={created:['authorized','failed','canceled'],authorized:['captured','failed','canceled'],captured:['partially_refunded','refunded'],partially_refunded:['partially_refunded','refunded'],refunded:[],failed:[],canceled:[]};
+let P,logs;
+function newPay(declined){
+  P={status:declined?'failed':'authorized',amount:1000,refunded:0};
+  logs=[{ok:!declined,t:declined?'POST /payments → 201, status failed (provider declined)':'POST /payments → 201, status authorized'}];
+  draw();
+}
+function push(ok,t){logs.unshift({ok,t});logs=logs.slice(0,6);draw()}
+function move(target,label){
+  if(!ALLOWED[P.status].includes(target)){push(false,`${label} → 409 blocked: ${P.status} cannot become ${target}. Provider never called.`);return false}
+  P.status=target;return true;
+}
+function capture(){ if(move('captured','Capture')) push(true,'POST …/capture → 200, status captured') }
+function cancel(){ if(move('canceled','Cancel')) push(true,'POST …/cancel → 200, status canceled') }
+function refund(amt){
+  const left=P.amount-P.refunded, a=amt??left, target=a===left?'refunded':'partially_refunded';
+  if(!ALLOWED[P.status].includes(target)){push(false,`Refund ${money(a)} → 409 blocked: ${P.status} cannot become ${target}. Provider never called.`);return}
+  if(a>left){push(false,`Refund ${money(a)} → 422 refused: only ${money(left)} left to refund.`);return}
+  P.refunded+=a;P.status=target;push(true,`POST …/refund → 200, refunded ${money(a)}, status ${target}`);
+}
+function draw(){
+  document.querySelectorAll('#sm .node').forEach(n=>n.classList.toggle('cur',n.id==='n-'+P.status));
+  $('stat').textContent=P.status;
+  $('money').textContent=`${money(P.amount)} paid, ${money(P.refunded)} refunded`;
+  $('log').innerHTML=logs.map(l=>`<li class="${l.ok?'':'no'}">${l.t}</li>`).join('');
+}
+$('b-cap').onclick=capture;$('b-can').onclick=cancel;
+$('b-r4').onclick=()=>refund(400);$('b-rall').onclick=()=>refund();$('b-r99').onclick=()=>refund(9900);
+$('b-new').onclick=()=>newPay(false);$('b-fail').onclick=()=>newPay(true);
+newPay(false);
+
+/* ---- repeated taps demo ---- */
+let mode='with',timer=[];
+function setMode(m){
+  mode=m;
+  for(const [id,k] of [['m-with','with'],['m-without','without']]){const b=$(id);b.classList.toggle('on',k===m);b.setAttribute('aria-pressed',k===m)}
+  run();
+}
+function run(){
+  timer.forEach(clearTimeout);timer=[];
+  const el=$('taps');el.innerHTML='';
+  let pays=0;
+  const render=(i)=>{
+    const first=i===0||mode==='without';
+    if(first)pays++;
+    const li=document.createElement('div');
+    li.style.cssText='padding:6px 10px;border-radius:8px;margin-bottom:6px;background:'+(first?'var(--tealbg)':'var(--card)');
+    li.className='';
+    li.textContent=`Tap ${i+1} → `+(first?`new payment created, provider charged (pay_${(i+1)}x…)`:'saved answer returned, nothing charged (Idempotent-Replayed: true)');
+    if(mode==='without'&&i>0){li.style.background='var(--orangebg)';li.textContent=`Tap ${i+1} → another payment created, provider charged again`}
+    el.appendChild(li);
+    $('r-pay').textContent=pays;$('r-prov').textContent=pays;
+    const bad=pays>1;
+    $('r-cust').textContent=bad?`charged ${pays} times`:'charged once';
+    $('r-cust').style.color=bad?'var(--orange)':'var(--teal)';
+    $('r-note').textContent=bad?'This is the bug the guard prevents':`${i} repeat tap${i===1?'':'s'} got the saved answer`;
+  };
+  for(let i=0;i<5;i++){ if(RM)render(i); else timer.push(setTimeout(()=>render(i),i*380)) }
+}
+$('m-with').onclick=()=>setMode('with');$('m-without').onclick=()=>setMode('without');$('tap').onclick=run;
+(function init(){mode='with';const save=RM;timer=[];const el=$('taps');
+  // show the finished result at rest
+  el.innerHTML='';let pays=0;
+  for(let i=0;i<5;i++){const first=i===0;if(first)pays++;const d=document.createElement('div');
+    d.style.cssText='padding:6px 10px;border-radius:8px;margin-bottom:6px;background:'+(first?'var(--tealbg)':'var(--card)');
+    d.textContent=`Tap ${i+1} → `+(first?'new payment created, provider charged (pay_1x…)':'saved answer returned, nothing charged (Idempotent-Replayed: true)');el.appendChild(d)}
+  $('r-note').textContent='4 repeat taps got the saved answer';
+})();
+
+/* ---- copy buttons ---- */
+document.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click',async()=>{
+  const txt=b.dataset.copy;
+  try{await navigator.clipboard.writeText(txt);b.textContent='Copied'}catch(e){b.textContent='Select and copy'}
+  setTimeout(()=>b.textContent='Copy',1800);
+}));
+</script>
+</body>
+</html>

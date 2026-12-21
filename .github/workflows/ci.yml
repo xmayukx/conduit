@@ -1,0 +1,25 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env: {POSTGRES_USER: conduit, POSTGRES_PASSWORD: conduit, POSTGRES_DB: conduit}
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U conduit" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql+asyncpg://conduit:conduit@localhost:5432/conduit
+      TEST_DATABASE_URL: postgresql+asyncpg://conduit:conduit@localhost:5432/conduit
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - name: Migrations apply cleanly and match the models
+        run: uv run alembic upgrade head && uv run alembic check
+      - run: uv run pytest -q

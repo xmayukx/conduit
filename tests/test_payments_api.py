@@ -1,0 +1,97 @@
+import itertools
+
+import pytest
+
+_n = itertools.count()
+
+
+def key() -> dict:
+    return {"Idempotency-Key": f"k-{next(_n)}"}
+
+
+async def create(client, amount=12999, currency="usd"):
+    r = await client.post("/payments", json={"amount": amount, "currency": currency}, headers=key())
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+async def test_create_authorizes(client):
+    p = await create(client)
+    assert p["status"] == "authorized"
+    assert p["currency"] == "USD"
+    assert p["provider"] == "mock" and p["provider_ref"]
+
+
+async def test_get_returns_timeline(client):
+    p = await create(client)
+    r = await client.get(f"/payments/{p['id']}")
+    assert r.status_code == 200
+    assert [e["to_status"] for e in r.json()["events"]] == ["created", "authorized"]
+
+
+async def test_get_unknown_is_404(client):
+    assert (await client.get("/payments/pay_nope")).status_code == 404
+
+
+async def test_capture_then_partial_then_full_refund(client):
+    p = await create(client, amount=1000)
+    r = await client.post(f"/payments/{p['id']}/capture")
+    assert r.json()["status"] == "captured"
+    r = await client.post(f"/payments/{p['id']}/refund", json={"amount": 400})
+    assert (r.json()["status"], r.json()["refunded_amount"]) == ("partially_refunded", 400)
+    r = await client.post(f"/payments/{p['id']}/refund")  # no body: refund the rest
+    assert (r.json()["status"], r.json()["refunded_amount"]) == ("refunded", 1000)
+
+
+async def test_refund_before_capture_rejected_before_provider_call(client, provider):
+    p = await create(client)
+    r = await client.post(f"/payments/{p['id']}/refund")
+    assert r.status_code == 409
+    assert ("refund", p["id"]) not in provider.calls
+
+
+async def test_over_refund_rejected(client):
+    p = await create(client, amount=500)
+    await client.post(f"/payments/{p['id']}/capture")
+    r = await client.post(f"/payments/{p['id']}/refund", json={"amount": 501})
+    assert r.status_code == 422
+
+
+async def test_cancel_then_capture_rejected(client):
+    p = await create(client)
+    assert (await client.post(f"/payments/{p['id']}/cancel")).json()["status"] == "canceled"
+    assert (await client.post(f"/payments/{p['id']}/capture")).status_code == 409
+
+
+async def test_cancel_after_capture_rejected(client):
+    p = await create(client)
+    await client.post(f"/payments/{p['id']}/capture")
+    assert (await client.post(f"/payments/{p['id']}/cancel")).status_code == 409
+
+
+async def test_provider_decline_marks_failed(client, provider):
+    provider.failure_rate = 1.0
+    p = await create(client)
+    assert p["status"] == "failed"
+    assert (await client.post(f"/payments/{p['id']}/capture")).status_code == 409
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"amount": 0, "currency": "USD"},
+        {"amount": -5, "currency": "USD"},
+        {"amount": 10.5, "currency": "USD"},
+        {"amount": 100, "currency": "US"},
+        {"amount": 100, "currency": "12$"},
+        {"currency": "USD"},
+    ],
+)
+async def test_validation(client, body):
+    r = await client.post("/payments", json=body, headers=key())
+    assert r.status_code == 422
+
+
+async def test_health(client):
+    assert (await client.get("/healthz")).json() == {"status": "ok"}
+    assert (await client.get("/readyz")).status_code == 200
