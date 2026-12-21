@@ -111,5 +111,9 @@ class IdempotencyService:
             if (saved := await self._lookup(key, fp)) is not None:
                 return saved
             if not await self.redis.exists(f"idem:{key}"):
+                # Lock is gone. The winner may have committed between our lookup and
+                # this check, so look once more before deciding it failed.
+                if (saved := await self._lookup(key, fp)) is not None:
+                    return saved
                 break  # winner finished without saving (it failed): caller may retry
         raise IdempotencyInProgress("A request with this Idempotency-Key is still in progress")
