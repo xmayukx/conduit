@@ -312,6 +312,9 @@ def _migration():
 async def test_postgres_refuses_to_change_or_delete_ledger_rows(client, sessionmaker):
     migration = _migration()
     async with sessionmaker() as s:
+        # CI migrates the same database first, which leaves the function behind
+        # even after the tables are dropped. Start from a clean slate.
+        await s.execute(text("DROP FUNCTION IF EXISTS ledger_append_only() CASCADE"))
         for statement in migration.APPEND_ONLY_UP:
             await s.execute(text(statement))
         await s.commit()
