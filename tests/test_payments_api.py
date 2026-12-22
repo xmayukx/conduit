@@ -95,3 +95,16 @@ async def test_validation(client, body):
 async def test_health(client):
     assert (await client.get("/healthz")).json() == {"status": "ok"}
     assert (await client.get("/readyz")).status_code == 200
+
+
+@pytest.mark.parametrize("code", ["EUR", "gbp", "XYZ"])
+async def test_unsupported_currency_is_rejected_with_a_clear_message(client, code):
+    r = await client.post("/payments", json={"amount": 100, "currency": code}, headers=key())
+    assert r.status_code == 422
+    assert "INR, USD" in r.text
+
+
+@pytest.mark.parametrize("code,expected", [("inr", "INR"), ("USD", "USD")])
+async def test_supported_currencies_are_accepted_in_any_case(client, code, expected):
+    p = await create(client, currency=code)
+    assert p["currency"] == expected

@@ -11,7 +11,7 @@ curl -X POST localhost:8000/payments \
   -d '{"amount": 12999, "currency": "usd"}'
 ```
 
-Amounts are integer minor units (cents). Repeat the same call and you get the saved response with `Idempotent-Replayed: true`.
+Amounts are integer minor units (cents, paise). Supported currencies are `INR` and `USD`; anything else gets a 422. There is no currency conversion: every payment stays in its own currency. Repeat the same call and you get the saved response with `Idempotent-Replayed: true`.
 
 ## Endpoints
 

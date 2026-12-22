@@ -2,6 +2,11 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+# Currencies Conduit accepts. There is no conversion: each payment, and later each ledger
+# transaction, stays in its own currency. Add a code here only after a provider has
+# been tried with it.
+SUPPORTED_CURRENCIES = ("INR", "USD")
+
 
 class PaymentCreate(BaseModel):
     amount: int = Field(gt=0, le=100_000_000_00, description="Minor units, e.g. cents")
@@ -16,7 +21,10 @@ class PaymentCreate(BaseModel):
     def _currency(cls, v: str) -> str:
         if not v.isalpha():
             raise ValueError("currency must be 3 letters")
-        return v.upper()
+        v = v.upper()
+        if v not in SUPPORTED_CURRENCIES:
+            raise ValueError(f"currency must be one of {', '.join(SUPPORTED_CURRENCIES)}")
+        return v
 
 
 class RefundRequest(BaseModel):
