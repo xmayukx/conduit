@@ -19,6 +19,7 @@ Amounts are integer minor units (cents, paise). Supported currencies are `INR` a
 - `POST /payments/{id}/capture | cancel | refund` (`Idempotency-Key` optional)
 - `POST /webhooks/stripe`, `POST /webhooks/razorpay` (signed by the provider)
 - `GET /payments/{id}/ledger` (money lines per transaction, and totals per account)
+- `GET /providers/health` (success rate and circuit-breaker state per provider)
 - `GET /healthz`, `GET /readyz`
 
 `POST /payments` accepts an optional `"provider": "mock" | "stripe" | "razorpay"`. It defaults to `DEFAULT_PROVIDER`.
@@ -62,6 +63,25 @@ How a webhook is handled:
 2. The event is saved once, keyed by provider and the provider's event id. A repeat gets 200 `duplicate` and nothing else happens.
 3. A background worker applies stored events. An event that asks for a state the payment is already in changes nothing, and one that arrives out of order is marked `ignored`.
 4. A failure (for example the event arrives before our own request has committed the payment) is retried after 2s, 4s, 8s and so on, up to 5 minutes. After `WEBHOOK_MAX_ATTEMPTS` failures it moves to `dead_letter_events` for a person to look at.
+
+## Routing and failover
+
+`POST /payments` without a `provider` chooses one for you. Naming a provider pins the payment to it: no routing, no failover, and a 422 if it cannot take that currency.
+
+1. **Rules.** Each provider declares the currencies it has been tried with (Stripe `USD` and `INR`, Razorpay `INR`, mock both). Per currency, `ROUTING_RULES` gives the preferred order; the defaults are INR: razorpay, stripe, mock and USD: stripe, mock. Providers without keys, or that cannot take the currency, drop out. Override one currency with JSON, e.g. `ROUTING_RULES='{"USD": ["mock", "stripe"]}'`.
+2. **Health.** Redis keeps a rolling 60-second record of each provider's calls. A provider counts as failing only when it is in trouble (timeout, 5xx, 429, down); a card the bank refuses is a normal answer. Once a provider has at least `BREAKER_MIN_CALLS` recent calls, a clearly worse success rate moves it down the list (rates are rounded to tenths, so small differences keep the rule order).
+3. **Circuit breaker** per provider, also in Redis. It opens when at least `BREAKER_MIN_CALLS` recent calls failed at `BREAKER_FAILURE_RATIO` or more, and then no calls go to that provider for `BREAKER_COOLDOWN_SECONDS`. After the cooldown it is half-open: exactly one real payment is let through as the test call, and that provider goes first for it. If it succeeds the breaker closes; if it fails the cooldown restarts and the payment falls back to the next provider.
+4. **Failover** happens only when creating a payment, up to `FAILOVER_MAX_ATTEMPTS` providers. A temporary failure moves on to the next provider and leaves a note on the payment's timeline. A real decline stops: another provider would not change the answer. If every provider is shut off by its breaker, the API returns 503 and saves nothing, so the same `Idempotency-Key` can be retried. If they were all tried and failed, the payment is saved as `failed` and the timeline lists who was tried.
+
+Capture, cancel and refund never fail over, because the money is already at one provider. They go to the provider that authorized the payment.
+
+**Timeouts.** A timeout or 5xx may have gone through on the provider's side. Conduit first asks the same provider again with the same idempotency key, which makes it answer with what really happened, and only then moves on. One risk remains: if the first request did go through and the provider then stayed unreachable, the payment could be authorized (held, not charged) at both. Reconciliation is meant to find such orphan holds.
+
+Redis trouble never stops payments: if the health store is unreachable, Conduit follows the rule order and records nothing.
+
+`GET /providers/health` shows each provider's circuit, recent calls, success rate and latency. For demos, `POST /admin/providers/mock` with `{"down": true}` (also `failure_rate` and `latency_ms`) breaks or heals the mock provider while it runs. It exists only when `ADMIN_ENABLED=true` and an `ADMIN_TOKEN` is set (sent as `X-Admin-Token`); otherwise it answers 404. Never enable it on a public server.
+
+Tests never read `.env`: with routing, a test that did could send payments to the real sandbox.
 
 ## Ledger and outbox
 
