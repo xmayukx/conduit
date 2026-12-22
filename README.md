@@ -17,7 +17,50 @@ Amounts are integer minor units (cents). Repeat the same call and you get the sa
 
 - `POST /payments` (requires `Idempotency-Key`), `GET /payments/{id}` (with timeline)
 - `POST /payments/{id}/capture | cancel | refund` (`Idempotency-Key` optional)
+- `POST /webhooks/stripe`, `POST /webhooks/razorpay` (signed by the provider)
 - `GET /healthz`, `GET /readyz`
+
+`POST /payments` accepts an optional `"provider": "mock" | "stripe" | "razorpay"`. It defaults to `DEFAULT_PROVIDER`.
+
+## Providers and webhooks
+
+Copy `.env.example` to `.env` and fill in sandbox keys. A provider is only enabled when its keys are set, and the adapters refuse anything that is not a test key (`sk_test_`, `rzp_test_`).
+
+- **Stripe** holds the money on create (PaymentIntent with manual capture, Stripe's `pm_card_visa` test method) and takes it on capture.
+- **Razorpay** creates an Order on create, so the payment stays `created` until the customer pays in Razorpay's checkout and the `payment.authorized` and `payment.captured` webhooks arrive. Razorpay cannot cancel an authorized payment, so cancel returns 502 for it.
+
+### Stripe setup (sandbox)
+
+1. Put the sandbox secret key (`sk_test_...`, Dashboard > Developers > API keys) in `STRIPE_SECRET_KEY`.
+2. `stripe login` (then `stripe login --complete-device` after approving in the browser).
+3. Forward events. Recent CLI versions require the event list:
+   ```bash
+   stripe listen --events payment_intent.amount_capturable_updated,payment_intent.succeeded,payment_intent.canceled,payment_intent.payment_failed,charge.refunded \
+     --forward-to localhost:8000/webhooks/stripe
+   ```
+   Put the `whsec_...` it prints in `STRIPE_WEBHOOK_SECRET`. It belongs to the account the CLI is signed in to; after `stripe switch` it changes.
+4. **Use a sandbox whose country is not India.** Indian accounts must use 3D Secure on card payments even in test mode, so a server-side confirm stops at `requires_action` and Stripe never sends `payment_intent.succeeded`. Conduit fails that payment and cancels the open PaymentIntent.
+
+### Razorpay setup (test mode)
+
+1. Generate a test key (Account & Settings > API Keys). Put the key id and secret in `RAZORPAY_KEY_ID` and `RAZORPAY_KEY_SECRET`. For test keys you can skip the server IP allow-list.
+2. Choose a webhook secret yourself and put it in `RAZORPAY_WEBHOOK_SECRET`.
+3. Razorpay cannot reach localhost. Run `ngrok http 8000`, then in the dashboard add a webhook for `https://<tunnel>/webhooks/razorpay` with the same secret and the events `payment.authorized`, `payment.captured`, `payment.failed`, `refund.processed`. The free tunnel URL changes on every restart.
+4. Create payments in **INR**. To pay, open Razorpay Checkout for the Order. Indian accounts reject international test cards ("international cards are not allowed"); use UPI `success@razorpay` or a domestic test card from Razorpay's docs.
+5. One Order can have several attempts. A `payment.failed` is recorded on the timeline but does not fail the payment, so the customer can try again. A payment that is never paid stays `created` for now (an expiry sweep is planned with reconciliation).
+
+### Gotchas
+
+- `docker compose` reads `.env` when a container is created. After changing it, run `docker compose up -d --force-recreate api`; a plain restart keeps the old values.
+- `Settings()` reads `.env`, so tests that need an unset secret must pass it explicitly.
+- Checked live in sandboxes: Stripe (authorize, capture, partial and full refund, cancel, webhooks, 100 parallel replays stored once, bad signature 400, dead letter) and Razorpay (order, pay, authorized and captured webhooks, partial and full refund, refund webhooks, 100 replays stored once, bad signature 400).
+
+How a webhook is handled:
+
+1. The signature is checked on the raw body. A bad signature gets 400 and nothing is stored.
+2. The event is saved once, keyed by provider and the provider's event id. A repeat gets 200 `duplicate` and nothing else happens.
+3. A background worker applies stored events. An event that asks for a state the payment is already in changes nothing, and one that arrives out of order is marked `ignored`.
+4. A failure (for example the event arrives before our own request has committed the payment) is retried after 2s, 4s, 8s and so on, up to 5 minutes. After `WEBHOOK_MAX_ATTEMPTS` failures it moves to `dead_letter_events` for a person to look at.
 
 ## Develop
 
@@ -32,4 +75,6 @@ uv run ruff check . && uv run alembic check
 
 - `state_machine.py` is the only place that decides legal status changes. A refund before capture is rejected before any provider call.
 - Idempotency has two layers: a Redis lock stops concurrent duplicates; a unique DB row written in the same transaction as the payment is the real guarantee. Business errors are not saved, so a retry with the same key can succeed.
-- Known limit for now: the provider call happens inside the DB transaction. A planned change passes the payment id to providers as their own idempotency key and moves to an outbox.
+- Every provider call carries its own idempotency key, so a repeated call is not performed twice by the provider.
+- Known limit for now: the provider call happens inside the DB transaction. A planned change moves it to an outbox.
+- Razorpay refund webhooks are only recorded on the timeline. Refund amounts come from our own refund calls.
