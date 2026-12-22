@@ -82,3 +82,21 @@ class LedgerOut(BaseModel):
     currency: str
     transactions: list[LedgerTransactionOut]
     totals: list[AccountTotalOut]
+
+
+class ProviderHealthOut(BaseModel):
+    name: str
+    currencies: list[str]
+    circuit: str  # closed | open | half_open
+    retry_after_seconds: int
+    window_seconds: int
+    calls: int
+    failures: int
+    success_rate: float | None  # None when there were no calls in the window
+    avg_latency_ms: int | None
+
+
+class ProviderControl(BaseModel):
+    down: bool | None = None
+    failure_rate: float | None = Field(default=None, ge=0, le=1)
+    latency_ms: int | None = Field(default=None, ge=0, le=30_000)

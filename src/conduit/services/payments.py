@@ -1,11 +1,26 @@
+import logging
+import time
+
+from redis.exceptions import RedisError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from conduit import ledger, outbox
-from conduit.errors import InvalidAmount, PaymentNotFound, ProviderError, UnknownProvider
+from conduit.errors import (
+    InvalidAmount,
+    PaymentNotFound,
+    ProviderError,
+    ProviderUnavailable,
+    UnknownProvider,
+    UnsupportedCurrency,
+)
+from conduit.health import Permit
 from conduit.models import Payment, PaymentEvent
-from conduit.providers.base import PaymentProvider
+from conduit.providers.base import PaymentProvider, ProviderResult
+from conduit.routing import Router
 from conduit.state_machine import Status, assert_transition
+
+log = logging.getLogger("conduit.routing")
 
 
 class PaymentService:
@@ -18,11 +33,15 @@ class PaymentService:
         default: str = "mock",
         *,
         fee_bps: int,
+        router: Router | None = None,
+        max_attempts: int = 3,
     ):
         self.session = session
         self.providers = providers
         self.default = default
         self.fee_bps = fee_bps
+        self.router = router
+        self.max_attempts = max_attempts
 
     def _provider(self, name: str | None) -> PaymentProvider:
         try:
@@ -112,6 +131,75 @@ class PaymentService:
         )
         return payment, list(events)
 
+    async def _chain(self, currency: str, pinned: str | None) -> list[str]:
+        """The providers to try, best first. A provider named in the request is the only one."""
+        if pinned:
+            impl = self._provider(pinned)
+            if currency not in impl.currencies:
+                raise UnsupportedCurrency(f"{impl.name} cannot take {currency}")
+            return [impl.name]
+        if self.router is None:
+            return [self._provider(None).name]
+        try:
+            names = await self.router.candidates(currency)
+        except (RedisError, OSError):
+            # Health data is a help, not a requirement: without it, follow the rules as written.
+            log.warning("routing health unavailable, using rule order", exc_info=True)
+            names = self.router.eligible(currency)
+        if names:
+            return names
+        if self.router.eligible(currency):
+            raise ProviderUnavailable(f"Every provider for {currency} is temporarily switched off")
+        fallback = self.providers.get(self.default)
+        if fallback is not None and currency in fallback.currencies:
+            return [fallback.name]
+        raise UnsupportedCurrency(f"No configured provider can take {currency}")
+
+    async def _permit(self, name: str, pinned: bool) -> Permit:
+        if pinned or self.router is None:
+            return Permit(True)
+        try:
+            return await self.router.breaker.allow(name)
+        except (RedisError, OSError):
+            return Permit(True)  # fail open: never refuse payments because Redis is down
+
+    async def _record(self, name: str, permit: Permit, result: ProviderResult, started: float):
+        if self.router is None:
+            return
+        # A decline is a normal answer from a healthy provider. Only trouble counts against it.
+        healthy = result.ok or not result.soft
+        try:
+            await self.router.breaker.record(
+                name,
+                permit,
+                ok=healthy,
+                latency_ms=round((time.monotonic() - started) * 1000),
+            )
+        except (RedisError, OSError):
+            log.warning("could not record health for %s", name, exc_info=True)
+
+    async def _authorize_once(
+        self, impl: PaymentProvider, payment: Payment, permit: Permit
+    ) -> ProviderResult:
+        key = f"{payment.id}:authorize"
+        started = time.monotonic()
+
+        async def call():
+            return await impl.authorize(
+                payment_id=payment.id,
+                amount=payment.amount,
+                currency=payment.currency,
+                idempotency_key=key,
+            )
+
+        result = await call()
+        if not result.ok and result.soft and result.ambiguous:
+            # A timeout or 5xx may still have gone through. Asking again with the same key
+            # makes the provider answer with what really happened, so we never guess.
+            result = await call()
+        await self._record(impl.name, permit, result, started)
+        return result
+
     async def create(
         self,
         *,
@@ -120,20 +208,37 @@ class PaymentService:
         description: str | None,
         provider: str | None = None,
     ) -> Payment:
-        provider_impl = self._provider(provider)
+        chain = await self._chain(currency, provider)
+        pinned = provider is not None
         payment = Payment(amount=amount, currency=currency, description=description)
         self.session.add(payment)
         await self.session.flush()
         self.session.add(
             PaymentEvent(payment_id=payment.id, from_status=None, to_status=Status.CREATED.value)
         )
-        result = await provider_impl.authorize(
-            payment_id=payment.id,
-            amount=amount,
-            currency=currency,
-            idempotency_key=f"{payment.id}:authorize",
-        )
-        payment.provider = provider_impl.name
+
+        tried: list[str] = []
+        result: ProviderResult | None = None
+        for i, name in enumerate(chain):
+            if len(tried) >= self.max_attempts:
+                break
+            permit = await self._permit(name, pinned)
+            if not permit.allowed:
+                continue
+            tried.append(name)
+            payment.provider = name
+            result = await self._authorize_once(self.providers[name], payment, permit)
+            if result.ok or not result.soft:
+                break  # done, or a real "no" that another provider would not change
+            if i + 1 < len(chain) and len(tried) < self.max_attempts:
+                await self.transition_note(
+                    payment, f"{name} unavailable ({result.error_code}); trying the next provider"
+                )
+
+        if result is None:
+            raise ProviderUnavailable(f"Every provider for {currency} is temporarily switched off")
+
+        name = tried[-1]
         if result.ok and result.pending:
             # The provider accepted it; the outcome arrives by webhook.
             payment.provider_ref = result.reference
@@ -142,15 +247,21 @@ class PaymentService:
                     payment_id=payment.id,
                     from_status=Status.CREATED.value,
                     to_status=Status.CREATED.value,
-                    detail=f"awaiting {provider_impl.name} confirmation",
+                    detail=f"awaiting {name} confirmation",
                 )
             )
             await self.session.flush()
         elif result.ok:
             payment.provider_ref = result.reference
-            await self.transition(payment, Status.AUTHORIZED, "authorized by provider")
+            detail = "authorized by provider"
+            if len(tried) > 1:
+                detail = f"authorized by {name} after {tried[0]} failed"
+            await self.transition(payment, Status.AUTHORIZED, detail)
         else:
-            await self.transition(payment, Status.FAILED, result.error_code)
+            detail = result.error_code
+            if len(tried) > 1:
+                detail = f"{result.error_code} (tried {', '.join(tried)})"
+            await self.transition(payment, Status.FAILED, detail)
         return payment
 
     async def capture(self, payment_id: str) -> Payment:

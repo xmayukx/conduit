@@ -8,14 +8,17 @@ from sqlalchemy import text
 
 from conduit import errors
 from conduit.api import payments, webhooks
+from conduit.api import providers as provider_api
 from conduit.config import Settings, get_settings
 from conduit.db import make_engine, make_sessionmaker
+from conduit.health import CircuitBreaker, HealthTracker
 from conduit.idempotency import IdempotencyService
 from conduit.outbox import OutboxPublisher
 from conduit.providers.base import PaymentProvider
 from conduit.providers.mock import MockProvider
 from conduit.providers.razorpay import RazorpayProvider
 from conduit.providers.stripe import StripeProvider
+from conduit.routing import Router, parse_rules
 from conduit.webhooks.worker import WebhookWorker
 
 STATUS_FOR_ERROR: dict[type[Exception], int] = {
@@ -26,6 +29,8 @@ STATUS_FOR_ERROR: dict[type[Exception], int] = {
     errors.IdempotencyInProgress: 409,
     errors.ProviderError: 502,
     errors.UnknownProvider: 422,
+    errors.UnsupportedCurrency: 422,
+    errors.ProviderUnavailable: 503,
 }
 
 
@@ -56,6 +61,15 @@ def create_app(
     default_provider = (
         settings.default_provider if settings.default_provider in registry else "mock"
     )
+    health = HealthTracker(redis, settings.breaker_window_seconds)
+    breaker = CircuitBreaker(
+        redis,
+        health,
+        min_calls=settings.breaker_min_calls,
+        failure_ratio=settings.breaker_failure_ratio,
+        cooldown_seconds=settings.breaker_cooldown_seconds,
+    )
+    router = Router(registry, parse_rules(settings.routing_rules), breaker, health)
     wakeup = asyncio.Event()
     worker = WebhookWorker(sessionmaker, settings, wakeup)
     publisher = OutboxPublisher(sessionmaker, redis, settings)
@@ -85,6 +99,7 @@ def create_app(
     app.state.sessionmaker = sessionmaker
     app.state.redis = redis
     app.state.providers = registry
+    app.state.router = router
     app.state.default_provider = default_provider
     app.state.settings = settings
     app.state.webhook_wakeup = wakeup
@@ -115,6 +130,7 @@ def create_app(
 
     app.include_router(payments.router)
     app.include_router(webhooks.router)
+    app.include_router(provider_api.router)
     return app
 
 

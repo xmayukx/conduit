@@ -12,6 +12,18 @@ from conduit.db import Base, make_sessionmaker
 from conduit.main import create_app
 from conduit.providers.mock import MockProvider
 
+# Tests must never read the developer's .env: it holds real sandbox keys, and with routing a
+# test could end up calling the real Stripe. Settings() in a test sees defaults only.
+Settings.model_config["env_file"] = None
+for _name in (
+    "STRIPE_SECRET_KEY",
+    "STRIPE_WEBHOOK_SECRET",
+    "RAZORPAY_KEY_ID",
+    "RAZORPAY_KEY_SECRET",
+    "RAZORPAY_WEBHOOK_SECRET",
+):
+    os.environ.pop(_name, None)
+
 
 @pytest.fixture
 async def sessionmaker(tmp_path):

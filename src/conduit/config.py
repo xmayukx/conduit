@@ -33,6 +33,19 @@ class Settings(BaseSettings):
     outbox_batch_size: int = 100
     outbox_stream: str = "conduit.events"
 
+    # Routing and failover. ROUTING_RULES is JSON, e.g. {"USD": ["mock", "stripe"]}; unset
+    # currencies use the defaults in routing.py.
+    routing_rules: str = ""
+    failover_max_attempts: int = Field(default=3, ge=1, le=10)
+    breaker_window_seconds: int = Field(default=60, ge=10)
+    breaker_min_calls: int = Field(default=5, ge=1)
+    breaker_failure_ratio: float = Field(default=0.5, gt=0, le=1)
+    breaker_cooldown_seconds: int = Field(default=30, ge=1)
+
+    # Demo switch for the mock provider. Off unless both are set. Never on a public server.
+    admin_enabled: bool = False
+    admin_token: str = ""
+
     mock_latency_ms: int = 0
     mock_failure_rate: float = 0.0
 

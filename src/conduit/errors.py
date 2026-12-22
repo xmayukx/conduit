@@ -30,3 +30,14 @@ class ProviderError(ConduitError):
 
 class UnknownProvider(ConduitError):
     """The request named a provider this server has not configured."""
+
+
+class UnsupportedCurrency(ConduitError):
+    """No configured provider can take this currency."""
+
+
+class ProviderUnavailable(ConduitError):
+    """Every provider that could take this payment is shut off by its circuit breaker.
+
+    Nothing is saved, so the client can retry later with the same Idempotency-Key.
+    """
