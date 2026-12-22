@@ -17,7 +17,7 @@ def _out(payment) -> dict:
 
 
 def _svc(request: Request, session: AsyncSession) -> PaymentService:
-    return PaymentService(session, request.app.state.provider)
+    return PaymentService(session, request.app.state.providers, request.app.state.default_provider)
 
 
 @router.post("", status_code=201)

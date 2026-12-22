@@ -7,6 +7,9 @@ class PaymentCreate(BaseModel):
     amount: int = Field(gt=0, le=100_000_000_00, description="Minor units, e.g. cents")
     currency: str = Field(min_length=3, max_length=3)
     description: str | None = Field(default=None, max_length=255)
+    provider: str | None = Field(
+        default=None, max_length=32, description="Defaults to the server default"
+    )
 
     @field_validator("currency")
     @classmethod

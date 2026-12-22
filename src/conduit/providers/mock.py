@@ -22,19 +22,21 @@ class MockProvider(PaymentProvider):
         if self.latency_ms:
             await asyncio.sleep(self.latency_ms / 1000)
         if self.down:
-            return ProviderResult(False, error_code="provider_down", error_message="Mock is down")
+            return ProviderResult(
+                False, error_code="provider_down", error_message="Mock is down", soft=True
+            )
         if self._rng.random() < self.failure_rate:
             return ProviderResult(False, error_code="declined", error_message="Mock decline")
         return ProviderResult(True, reference="mock_" + secrets.token_hex(6))
 
-    async def authorize(self, *, payment_id, amount, currency):
+    async def authorize(self, *, payment_id, amount, currency, idempotency_key):
         return await self._run("authorize", payment_id)
 
-    async def capture(self, *, payment_id, reference, amount):
+    async def capture(self, *, payment_id, reference, amount, currency, idempotency_key):
         return await self._run("capture", payment_id)
 
-    async def cancel(self, *, payment_id, reference):
+    async def cancel(self, *, payment_id, reference, idempotency_key):
         return await self._run("cancel", payment_id)
 
-    async def refund(self, *, payment_id, reference, amount):
+    async def refund(self, *, payment_id, reference, amount, idempotency_key):
         return await self._run("refund", payment_id)

@@ -1,0 +1,37 @@
+"""Small helpers shared by the real provider adapters."""
+
+import httpx
+
+from conduit.providers.base import ProviderResult
+
+
+async def send(
+    client: httpx.AsyncClient, path: str, **kwargs
+) -> tuple[dict | None, ProviderResult | None]:
+    """POST and sort the outcome: (json, None) on success, (None, failure) otherwise.
+
+    Timeouts, connection errors, 429 and 5xx are soft failures. A 4xx is a real refusal.
+    """
+    try:
+        response = await client.post(path, **kwargs)
+    except httpx.HTTPError as exc:
+        return None, ProviderResult(
+            False, error_code="provider_unreachable", error_message=str(exc), soft=True
+        )
+    try:
+        body = response.json()
+    except ValueError:
+        body = {}
+    if response.status_code >= 500 or response.status_code == 429:
+        return None, ProviderResult(
+            False,
+            error_code=f"http_{response.status_code}",
+            error_message="Provider error",
+            soft=True,
+        )
+    if response.status_code >= 400:
+        err = body.get("error", {}) if isinstance(body, dict) else {}
+        code = err.get("decline_code") or err.get("code") or f"http_{response.status_code}"
+        message = err.get("message") or err.get("description")
+        return None, ProviderResult(False, error_code=str(code), error_message=message)
+    return body, None

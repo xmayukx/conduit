@@ -1,7 +1,7 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from conduit.errors import InvalidAmount, PaymentNotFound, ProviderError
+from conduit.errors import InvalidAmount, PaymentNotFound, ProviderError, UnknownProvider
 from conduit.models import Payment, PaymentEvent
 from conduit.providers.base import PaymentProvider
 from conduit.state_machine import Status, assert_transition
@@ -10,11 +10,20 @@ from conduit.state_machine import Status, assert_transition
 class PaymentService:
     """All payment rules live here. The caller owns the transaction (commit/rollback)."""
 
-    def __init__(self, session: AsyncSession, provider: PaymentProvider):
+    def __init__(
+        self, session: AsyncSession, providers: dict[str, PaymentProvider], default: str = "mock"
+    ):
         self.session = session
-        self.provider = provider
+        self.providers = providers
+        self.default = default
 
-    async def _get_locked(self, payment_id: str) -> Payment:
+    def _provider(self, name: str | None) -> PaymentProvider:
+        try:
+            return self.providers[name or self.default]
+        except KeyError:
+            raise UnknownProvider(f"Provider '{name or self.default}' is not configured") from None
+
+    async def get_locked(self, payment_id: str) -> Payment:
         # FOR UPDATE: two requests changing one payment queue up instead of racing.
         # (SQLite ignores it; Postgres honours it.)
         stmt = select(Payment).where(Payment.id == payment_id).with_for_update()
@@ -23,7 +32,7 @@ class PaymentService:
             raise PaymentNotFound(payment_id)
         return payment
 
-    async def _move(self, payment: Payment, target: Status, detail: str | None = None) -> None:
+    async def transition(self, payment: Payment, target: Status, detail: str | None = None) -> None:
         assert_transition(payment.status, target)
         self.session.add(
             PaymentEvent(
@@ -34,6 +43,18 @@ class PaymentService:
             )
         )
         payment.status = target.value
+        await self.session.flush()
+
+    async def transition_note(self, payment: Payment, detail: str) -> None:
+        """A timeline row that records something without changing the status."""
+        self.session.add(
+            PaymentEvent(
+                payment_id=payment.id,
+                from_status=payment.status,
+                to_status=payment.status,
+                detail=detail,
+            )
+        )
         await self.session.flush()
 
     async def get(self, payment_id: str) -> tuple[Payment, list[PaymentEvent]]:
@@ -55,57 +76,93 @@ class PaymentService:
         )
         return payment, list(events)
 
-    async def create(self, *, amount: int, currency: str, description: str | None) -> Payment:
+    async def create(
+        self,
+        *,
+        amount: int,
+        currency: str,
+        description: str | None,
+        provider: str | None = None,
+    ) -> Payment:
+        provider_impl = self._provider(provider)
         payment = Payment(amount=amount, currency=currency, description=description)
         self.session.add(payment)
         await self.session.flush()
         self.session.add(
             PaymentEvent(payment_id=payment.id, from_status=None, to_status=Status.CREATED.value)
         )
-        result = await self.provider.authorize(
-            payment_id=payment.id, amount=amount, currency=currency
+        result = await provider_impl.authorize(
+            payment_id=payment.id,
+            amount=amount,
+            currency=currency,
+            idempotency_key=f"{payment.id}:authorize",
         )
-        payment.provider = self.provider.name
-        if result.ok:
+        payment.provider = provider_impl.name
+        if result.ok and result.pending:
+            # The provider accepted it; the outcome arrives by webhook.
             payment.provider_ref = result.reference
-            await self._move(payment, Status.AUTHORIZED, "authorized by provider")
+            self.session.add(
+                PaymentEvent(
+                    payment_id=payment.id,
+                    from_status=Status.CREATED.value,
+                    to_status=Status.CREATED.value,
+                    detail=f"awaiting {provider_impl.name} confirmation",
+                )
+            )
+            await self.session.flush()
+        elif result.ok:
+            payment.provider_ref = result.reference
+            await self.transition(payment, Status.AUTHORIZED, "authorized by provider")
         else:
-            await self._move(payment, Status.FAILED, result.error_code)
+            await self.transition(payment, Status.FAILED, result.error_code)
         return payment
 
     async def capture(self, payment_id: str) -> Payment:
-        payment = await self._get_locked(payment_id)
+        payment = await self.get_locked(payment_id)
         assert_transition(payment.status, Status.CAPTURED)  # reject before any provider call
-        result = await self.provider.capture(
-            payment_id=payment.id, reference=payment.provider_ref, amount=payment.amount
+        result = await self._provider(payment.provider).capture(
+            payment_id=payment.id,
+            reference=payment.provider_ref,
+            amount=payment.amount,
+            currency=payment.currency,
+            idempotency_key=f"{payment.id}:capture",
         )
         if result.ok:
-            await self._move(payment, Status.CAPTURED)
+            await self.transition(payment, Status.CAPTURED)
         else:
-            await self._move(payment, Status.FAILED, result.error_code)
+            await self.transition(payment, Status.FAILED, result.error_code)
         return payment
 
     async def cancel(self, payment_id: str) -> Payment:
-        payment = await self._get_locked(payment_id)
+        payment = await self.get_locked(payment_id)
         assert_transition(payment.status, Status.CANCELED)
         if payment.status == Status.AUTHORIZED:
-            await self.provider.cancel(payment_id=payment.id, reference=payment.provider_ref)
-        await self._move(payment, Status.CANCELED)
+            result = await self._provider(payment.provider).cancel(
+                payment_id=payment.id,
+                reference=payment.provider_ref,
+                idempotency_key=f"{payment.id}:cancel",
+            )
+            if not result.ok:
+                raise ProviderError(f"Provider could not cancel: {result.error_code}")
+        await self.transition(payment, Status.CANCELED)
         return payment
 
     async def refund(self, payment_id: str, amount: int | None = None) -> Payment:
-        payment = await self._get_locked(payment_id)
+        payment = await self.get_locked(payment_id)
         remaining = payment.amount - payment.refunded_amount
         amount = remaining if amount is None else amount
         target = Status.REFUNDED if amount == remaining else Status.PARTIALLY_REFUNDED
         assert_transition(payment.status, target)  # a refund before capture stops here
         if amount > remaining:
             raise InvalidAmount(f"Only {remaining} left to refund")
-        result = await self.provider.refund(
-            payment_id=payment.id, reference=payment.provider_ref, amount=amount
+        result = await self._provider(payment.provider).refund(
+            payment_id=payment.id,
+            reference=payment.provider_ref,
+            amount=amount,
+            idempotency_key=f"{payment.id}:refund:{payment.refunded_amount}:{amount}",
         )
         if not result.ok:
             raise ProviderError(f"Provider refused the refund: {result.error_code}")
         payment.refunded_amount += amount
-        await self._move(payment, target, f"refunded {amount}")
+        await self.transition(payment, target, f"refunded {amount}")
         return payment

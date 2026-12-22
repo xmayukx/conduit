@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
@@ -6,12 +7,15 @@ from redis.asyncio import Redis
 from sqlalchemy import text
 
 from conduit import errors
-from conduit.api import payments
+from conduit.api import payments, webhooks
 from conduit.config import Settings, get_settings
 from conduit.db import make_engine, make_sessionmaker
 from conduit.idempotency import IdempotencyService
 from conduit.providers.base import PaymentProvider
 from conduit.providers.mock import MockProvider
+from conduit.providers.razorpay import RazorpayProvider
+from conduit.providers.stripe import StripeProvider
+from conduit.webhooks.worker import WebhookWorker
 
 STATUS_FOR_ERROR: dict[type[Exception], int] = {
     errors.PaymentNotFound: 404,
@@ -20,6 +24,7 @@ STATUS_FOR_ERROR: dict[type[Exception], int] = {
     errors.IdempotencyMismatch: 422,
     errors.IdempotencyInProgress: 409,
     errors.ProviderError: 502,
+    errors.UnknownProvider: 422,
 }
 
 
@@ -28,6 +33,7 @@ def create_app(
     *,
     redis: Redis | None = None,
     provider: PaymentProvider | None = None,
+    providers: dict[str, PaymentProvider] | None = None,
     sessionmaker=None,
 ) -> FastAPI:
     settings = settings or get_settings()
@@ -38,10 +44,31 @@ def create_app(
         sessionmaker = make_sessionmaker(engine)
     redis = redis or Redis.from_url(settings.redis_url, decode_responses=True)
     provider = provider or MockProvider(settings.mock_latency_ms, settings.mock_failure_rate)
+    registry: dict[str, PaymentProvider] = {provider.name: provider}
+    if settings.stripe_secret_key:
+        registry["stripe"] = StripeProvider(settings.stripe_secret_key)
+    if settings.razorpay_key_id:
+        registry["razorpay"] = RazorpayProvider(
+            settings.razorpay_key_id, settings.razorpay_key_secret
+        )
+    registry.update(providers or {})
+    default_provider = (
+        settings.default_provider if settings.default_provider in registry else "mock"
+    )
+    wakeup = asyncio.Event()
+    worker = WebhookWorker(sessionmaker, settings, wakeup)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        task = (
+            asyncio.create_task(worker.run_forever()) if settings.webhook_worker_enabled else None
+        )
         yield
+        if task:
+            task.cancel()
+        for impl in registry.values():
+            if hasattr(impl, "aclose"):
+                await impl.aclose()
         await redis.aclose()
         if engine is not None:
             await engine.dispose()
@@ -49,7 +76,11 @@ def create_app(
     app = FastAPI(title="Conduit", version="0.1.0", lifespan=lifespan)
     app.state.sessionmaker = sessionmaker
     app.state.redis = redis
-    app.state.provider = provider
+    app.state.providers = registry
+    app.state.default_provider = default_provider
+    app.state.settings = settings
+    app.state.webhook_wakeup = wakeup
+    app.state.webhook_worker = worker
     app.state.idempotency = IdempotencyService(
         redis, sessionmaker, settings.idempotency_lock_ttl, settings.idempotency_wait_seconds
     )
@@ -74,6 +105,7 @@ def create_app(
         return {"status": "ready"}
 
     app.include_router(payments.router)
+    app.include_router(webhooks.router)
     return app
 
 

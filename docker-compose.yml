@@ -24,6 +24,9 @@ services:
 
   api:
     build: .
+    env_file:
+      - path: .env
+        required: false
     environment:
       DATABASE_URL: postgresql+asyncpg://conduit:conduit@db:5432/conduit
       REDIS_URL: redis://redis:6379/0

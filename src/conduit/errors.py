@@ -26,3 +26,7 @@ class IdempotencyInProgress(ConduitError):
 
 class ProviderError(ConduitError):
     """The provider refused or failed an operation we cannot retry elsewhere."""
+
+
+class UnknownProvider(ConduitError):
+    """The request named a provider this server has not configured."""
