@@ -9,6 +9,7 @@ class MockProvider(PaymentProvider):
     """A provider you can break: set latency, a failure rate, or switch it off."""
 
     name = "mock"
+    currencies = frozenset({"USD", "INR"})
 
     def __init__(self, latency_ms: int = 0, failure_rate: float = 0.0, seed: int | None = None):
         self.latency_ms = latency_ms

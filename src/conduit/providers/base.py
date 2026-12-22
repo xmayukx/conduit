@@ -14,6 +14,9 @@ class ProviderResult:
     # True for timeouts and 5xx: the same request may succeed elsewhere or later.
     # False for a real "no" such as a declined card.
     soft: bool = False
+    # True when we cannot tell whether the provider did the work (timeout, connection error,
+    # 5xx). Replaying the same idempotency key on the same provider settles it.
+    ambiguous: bool = False
 
 
 class PaymentProvider(ABC):
@@ -24,6 +27,8 @@ class PaymentProvider(ABC):
     """
 
     name: str
+    # Currencies this provider is allowed to take. Only list what has been tried.
+    currencies: frozenset[str] = frozenset()
 
     @abstractmethod
     async def authorize(

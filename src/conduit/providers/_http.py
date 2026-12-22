@@ -16,7 +16,11 @@ async def send(
         response = await client.post(path, **kwargs)
     except httpx.HTTPError as exc:
         return None, ProviderResult(
-            False, error_code="provider_unreachable", error_message=str(exc), soft=True
+            False,
+            error_code="provider_unreachable",
+            error_message=str(exc),
+            soft=True,
+            ambiguous=True,
         )
     try:
         body = response.json()
@@ -28,6 +32,8 @@ async def send(
             error_code=f"http_{response.status_code}",
             error_message="Provider error",
             soft=True,
+            # A 5xx may have been processed; a 429 was refused before any work was done.
+            ambiguous=response.status_code >= 500,
         )
     if response.status_code >= 400:
         err = body.get("error", {}) if isinstance(body, dict) else {}

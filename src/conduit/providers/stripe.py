@@ -14,6 +14,7 @@ class StripeProvider(PaymentProvider):
     """
 
     name = "stripe"
+    currencies = frozenset({"USD", "INR"})
 
     def __init__(
         self,

@@ -13,6 +13,7 @@ class RazorpayProvider(PaymentProvider):
     """
 
     name = "razorpay"
+    currencies = frozenset({"INR"})
 
     def __init__(
         self,
