@@ -3,7 +3,8 @@ from typing import Annotated
 from fastapi import APIRouter, Body, Header, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from conduit.schemas import PaymentCreate, PaymentDetail, PaymentOut, RefundRequest
+from conduit import ledger
+from conduit.schemas import LedgerOut, PaymentCreate, PaymentDetail, PaymentOut, RefundRequest
 from conduit.services.payments import PaymentService
 
 router = APIRouter(prefix="/payments", tags=["payments"])
@@ -17,7 +18,12 @@ def _out(payment) -> dict:
 
 
 def _svc(request: Request, session: AsyncSession) -> PaymentService:
-    return PaymentService(session, request.app.state.providers, request.app.state.default_provider)
+    return PaymentService(
+        session,
+        request.app.state.providers,
+        request.app.state.default_provider,
+        fee_bps=request.app.state.settings.fee_basis_points,
+    )
 
 
 @router.post("", status_code=201)
@@ -34,6 +40,26 @@ async def get_payment(request: Request, payment_id: str):
     async with request.app.state.sessionmaker() as session:
         payment, events = await _svc(request, session).get(payment_id)
     return {**_out(payment), "events": events}
+
+
+@router.get("/{payment_id}/ledger", response_model=LedgerOut)
+async def get_ledger(request: Request, payment_id: str):
+    async with request.app.state.sessionmaker() as session:
+        payment, _ = await _svc(request, session).get(payment_id)
+        txs = await ledger.payment_ledger(session, payment_id)
+        totals = await ledger.account_totals(session, payment_id)
+    return {
+        "payment_id": payment.id,
+        "currency": payment.currency,
+        "transactions": [
+            {"id": tx.id, "kind": tx.kind, "created_at": tx.created_at, "entries": entries}
+            for tx, entries in txs
+        ],
+        "totals": [
+            {"account": account, "debit": t["debit"], "credit": t["credit"]}
+            for (_currency, account), t in sorted(totals.items())
+        ],
+    }
 
 
 @router.post("/{payment_id}/capture")

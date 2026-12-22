@@ -72,7 +72,11 @@ class WebhookWorker:
                 return 0
             try:
                 outcome, note = await apply_event(
-                    session, row.provider, row.event_type, row.payload
+                    session,
+                    row.provider,
+                    row.event_type,
+                    row.payload,
+                    fee_bps=self.settings.fee_basis_points,
                 )
                 row.status, row.note, row.processed_at = outcome, note[:255], now
                 row.attempts += 1

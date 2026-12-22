@@ -1,6 +1,7 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from conduit import ledger, outbox
 from conduit.errors import InvalidAmount, PaymentNotFound, ProviderError, UnknownProvider
 from conduit.models import Payment, PaymentEvent
 from conduit.providers.base import PaymentProvider
@@ -11,11 +12,17 @@ class PaymentService:
     """All payment rules live here. The caller owns the transaction (commit/rollback)."""
 
     def __init__(
-        self, session: AsyncSession, providers: dict[str, PaymentProvider], default: str = "mock"
+        self,
+        session: AsyncSession,
+        providers: dict[str, PaymentProvider],
+        default: str = "mock",
+        *,
+        fee_bps: int,
     ):
         self.session = session
         self.providers = providers
         self.default = default
+        self.fee_bps = fee_bps
 
     def _provider(self, name: str | None) -> PaymentProvider:
         try:
@@ -32,18 +39,47 @@ class PaymentService:
             raise PaymentNotFound(payment_id)
         return payment
 
-    async def transition(self, payment: Payment, target: Status, detail: str | None = None) -> None:
+    async def transition(
+        self,
+        payment: Payment,
+        target: Status,
+        detail: str | None = None,
+        *,
+        refund_amount: int | None = None,
+    ) -> None:
+        """The one place a status changes. Also writes the money lines and the outbox message.
+
+        A refund target needs `refund_amount` (this refund only), and the caller must already
+        have added it to `payment.refunded_amount`.
+        """
         assert_transition(payment.status, target)
+        previous = payment.status
         self.session.add(
             PaymentEvent(
                 payment_id=payment.id,
-                from_status=payment.status,
+                from_status=previous,
                 to_status=target.value,
                 detail=detail,
             )
         )
         payment.status = target.value
         await self.session.flush()
+        await self._post_money(payment, target, refund_amount)
+        await outbox.enqueue(self.session, payment, target, previous, refund_amount)
+
+    async def _post_money(
+        self, payment: Payment, target: Status, refund_amount: int | None
+    ) -> None:
+        if target == Status.CAPTURED:
+            lines = ledger.capture_lines(payment.amount, self.fee_bps)
+            await ledger.post(self.session, payment, ledger.CAPTURE, 0, lines)
+        elif target in (Status.PARTIALLY_REFUNDED, Status.REFUNDED):
+            if not refund_amount or refund_amount <= 0:
+                raise ledger.LedgerError("a refund transition needs a positive refund_amount")
+            before = payment.refunded_amount - refund_amount
+            await ledger.post(
+                self.session, payment, ledger.REFUND, before, ledger.refund_lines(refund_amount)
+            )
 
     async def transition_note(self, payment: Payment, detail: str) -> None:
         """A timeline row that records something without changing the status."""
@@ -164,5 +200,5 @@ class PaymentService:
         if not result.ok:
             raise ProviderError(f"Provider refused the refund: {result.error_code}")
         payment.refunded_amount += amount
-        await self.transition(payment, target, f"refunded {amount}")
+        await self.transition(payment, target, f"refunded {amount}", refund_amount=amount)
         return payment

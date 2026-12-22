@@ -11,6 +11,7 @@ from conduit.api import payments, webhooks
 from conduit.config import Settings, get_settings
 from conduit.db import make_engine, make_sessionmaker
 from conduit.idempotency import IdempotencyService
+from conduit.outbox import OutboxPublisher
 from conduit.providers.base import PaymentProvider
 from conduit.providers.mock import MockProvider
 from conduit.providers.razorpay import RazorpayProvider
@@ -57,15 +58,22 @@ def create_app(
     )
     wakeup = asyncio.Event()
     worker = WebhookWorker(sessionmaker, settings, wakeup)
+    publisher = OutboxPublisher(sessionmaker, redis, settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         task = (
             asyncio.create_task(worker.run_forever()) if settings.webhook_worker_enabled else None
         )
+        outbox_task = (
+            asyncio.create_task(publisher.run_forever())
+            if settings.outbox_publisher_enabled
+            else None
+        )
         yield
-        if task:
-            task.cancel()
+        for t in (task, outbox_task):
+            if t:
+                t.cancel()
         for impl in registry.values():
             if hasattr(impl, "aclose"):
                 await impl.aclose()
@@ -81,6 +89,7 @@ def create_app(
     app.state.settings = settings
     app.state.webhook_wakeup = wakeup
     app.state.webhook_worker = worker
+    app.state.outbox_publisher = publisher
     app.state.idempotency = IdempotencyService(
         redis, sessionmaker, settings.idempotency_lock_ttl, settings.idempotency_wait_seconds
     )

@@ -18,6 +18,7 @@ Amounts are integer minor units (cents, paise). Supported currencies are `INR` a
 - `POST /payments` (requires `Idempotency-Key`), `GET /payments/{id}` (with timeline)
 - `POST /payments/{id}/capture | cancel | refund` (`Idempotency-Key` optional)
 - `POST /webhooks/stripe`, `POST /webhooks/razorpay` (signed by the provider)
+- `GET /payments/{id}/ledger` (money lines per transaction, and totals per account)
 - `GET /healthz`, `GET /readyz`
 
 `POST /payments` accepts an optional `"provider": "mock" | "stripe" | "razorpay"`. It defaults to `DEFAULT_PROVIDER`.
@@ -62,12 +63,36 @@ How a webhook is handled:
 3. A background worker applies stored events. An event that asks for a state the payment is already in changes nothing, and one that arrives out of order is marked `ignored`.
 4. A failure (for example the event arrives before our own request has committed the payment) is retried after 2s, 4s, 8s and so on, up to 5 minutes. After `WEBHOOK_MAX_ATTEMPTS` failures it moves to `dead_letter_events` for a person to look at.
 
+## Ledger and outbox
+
+Every capture and refund is written to a double-entry ledger in the same database transaction as the status change. Authorize, cancel and failed payments write nothing, because no money moved.
+
+A capture of 12999 with the default 2% fee (`FEE_BASIS_POINTS=200`, rounded down; an illustrative number, not read from the providers):
+
+| Account | Debit | Credit |
+|---|---|---|
+| `provider_clearing` | 12999 | |
+| `merchant_balance` | | 12740 |
+| `provider_fees` | | 259 |
+
+A refund of X debits `merchant_balance` and credits `provider_clearing` by X. The fee is not returned, as with Stripe.
+
+- Amounts are integer minor units. Each transaction balances inside one currency; there is no conversion, and totals are never added across currencies.
+- Rows are never updated or deleted. A mistake is fixed with a new transaction. On Postgres, triggers (migration `0003`) make the database refuse any UPDATE or DELETE on the ledger tables.
+- A transaction is unique by (payment, kind, seq). A capture is always `seq` 0 and a refund uses the amount refunded before it, so a replayed webhook or a retry cannot post the same movement twice.
+- The ledger hooks into `PaymentService.transition()`, the single place a status changes. API calls and webhooks both go through it, so neither can skip it.
+
+The outbox saves one message per status change (`payment.authorized`, `payment.captured`, `payment.partially_refunded`, `payment.refunded`, `payment.failed`, `payment.canceled`) in the same transaction. A background publisher copies unsent rows to the Redis stream `conduit.events`, oldest first, using `FOR UPDATE SKIP LOCKED`. Delivery is at-least-once: if the process dies after sending but before marking a row, it is sent again. Each stream entry carries the outbox `id`, so a reader can ignore repeats. If Redis is down, messages wait in the table and go out in order when it returns. Nothing reads the stream yet.
+
+Tests (`tests/test_ledger_*.py`): Hypothesis checks the posting rules with random amounts and fee rates, and a stateful test runs random histories (create, capture, cancel, refund, provider failures, replayed and out-of-order webhooks) and checks after every step that debits equal credits per currency, each payment's ledger matches its state, and the outbox has one message per change. Set `LEDGER_EXAMPLES` for more runs. The Postgres run (see Develop) also checks the append-only triggers.
+
 ## Develop
 
 ```bash
 uv sync
 uv run pytest -q                 # SQLite + fake Redis, no services needed
-TEST_DATABASE_URL=postgresql+asyncpg://conduit:conduit@localhost:5433/conduit uv run pytest -q
+docker compose exec db createdb -U conduit conduit_test   # once; the fixtures drop tables, so never point tests at your dev database
+TEST_DATABASE_URL=postgresql+asyncpg://conduit:conduit@localhost:5433/conduit_test uv run pytest -q
 uv run ruff check . && uv run alembic check
 ```
 
@@ -76,5 +101,5 @@ uv run ruff check . && uv run alembic check
 - `state_machine.py` is the only place that decides legal status changes. A refund before capture is rejected before any provider call.
 - Idempotency has two layers: a Redis lock stops concurrent duplicates; a unique DB row written in the same transaction as the payment is the real guarantee. Business errors are not saved, so a retry with the same key can succeed.
 - Every provider call carries its own idempotency key, so a repeated call is not performed twice by the provider.
-- Known limit for now: the provider call happens inside the DB transaction. A planned change moves it to an outbox.
+- Known limit for now: the provider call happens inside the DB transaction, so a crash after the provider accepts but before the commit can leave the provider ahead of us. The outbox above carries events out, not provider calls.
 - Razorpay refund webhooks are only recorded on the timeline. Refund amounts come from our own refund calls.

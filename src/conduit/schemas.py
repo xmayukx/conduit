@@ -55,3 +55,30 @@ class PaymentOut(BaseModel):
 
 class PaymentDetail(PaymentOut):
     events: list[PaymentEventOut]
+
+
+class LedgerEntryOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    account: str
+    side: str
+    amount: int
+
+
+class LedgerTransactionOut(BaseModel):
+    id: int
+    kind: str
+    created_at: datetime
+    entries: list[LedgerEntryOut]
+
+
+class AccountTotalOut(BaseModel):
+    account: str
+    debit: int
+    credit: int
+
+
+class LedgerOut(BaseModel):
+    payment_id: str
+    currency: str
+    transactions: list[LedgerTransactionOut]
+    totals: list[AccountTotalOut]

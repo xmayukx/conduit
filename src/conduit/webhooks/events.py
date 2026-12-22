@@ -64,7 +64,7 @@ PARSERS = {"stripe": parse_stripe, "razorpay": parse_razorpay}
 
 
 async def apply_event(
-    session: AsyncSession, provider: str, event_type: str, event: dict
+    session: AsyncSession, provider: str, event_type: str, event: dict, *, fee_bps: int
 ) -> tuple[str, str]:
     """Apply one provider event. Returns ("processed" | "ignored", note).
 
@@ -86,7 +86,7 @@ async def apply_event(
     if payment is None:
         raise PaymentNotFound(f"no {provider} payment for {', '.join(parsed.refs)}")
 
-    service = PaymentService(session, {}, "mock")
+    service = PaymentService(session, {}, "mock", fee_bps=fee_bps)
     detail = f"webhook {provider}: {event_type}"
 
     if parsed.new_ref and payment.provider_ref != parsed.new_ref:
@@ -103,8 +103,11 @@ async def apply_event(
         target = Status.REFUNDED if total == payment.amount else Status.PARTIALLY_REFUNDED
         if not can_transition(Status(payment.status), target):
             return "ignored", f"{payment.status} cannot become {target.value}"
+        delta = total - payment.refunded_amount
         payment.refunded_amount = total
-        await service.transition(payment, target, f"{detail} (refunded {total})")
+        await service.transition(
+            payment, target, f"{detail} (refunded {total})", refund_amount=delta
+        )
         return "processed", f"refunded total {total}"
 
     target = Status(parsed.kind)
