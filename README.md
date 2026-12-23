@@ -2,6 +2,39 @@
 
 Payment orchestration engine: one API in front of several payment providers, with failover and a ledger that always balances. Test mode only.
 
+**What it does**
+
+- Takes a payment once, even if the shop sends the request ten times (idempotency keys).
+- Sends it to Stripe, Razorpay or a mock provider, chosen by currency and by how healthy each provider has been in the last minute.
+- If a provider fails or is too slow, a circuit breaker stops using it and the next provider takes over.
+- Writes every money movement as balanced double-entry lines, so debits always equal credits.
+- Reconciles every night: it compares each provider's own report with our books and raises a finding for a person to review. It never fixes anything on its own.
+- Shows what is happening in a dashboard, Grafana charts, and request traces.
+
+**Stack:** Python 3.12, FastAPI, PostgreSQL, Redis, Next.js, Prometheus, Grafana, OpenTelemetry and Jaeger, k6 and Toxiproxy for load and fault tests. Over 400 automated tests run in CI.
+
+![How the pieces fit together, and the headline numbers from the benchmarks](docs/images/explainer-overview.jpg)
+
+*The map of the whole system, from a plain-language explainer page written for this project. Solid arrows are requests Conduit makes. Dashed arrows are news coming back or checks that run on a timer.*
+
+## What it looks like
+
+All screenshots are from a local run in test mode. The data comes from the demo traffic described under [Observability](#observability).
+
+### Dashboard
+
+![Payments overview in the dashboard](docs/images/dashboard-overview.png)
+
+The overview page. Totals are shown per currency and are never added across currencies. It also shows how many payments were saved by failover, the number of open reconciliation findings, each provider's circuit state with its recent success rate and latency, and a filterable list of payments. The large totals come from many mock payments created during testing.
+
+![One payment: details, timeline and ledger](docs/images/dashboard-payment-detail.png)
+
+One payment (`USD 347.00`, captured through Stripe in test mode). The timeline shows each status change, and the ledger shows the money lines: the provider clearing account is debited the full amount, the merchant balance is credited the amount minus the fee, and the fee goes to a provider fees account. Debits equal credits. The refund button is on the same page.
+
+![Reconciliation page](docs/images/dashboard-reconciliation.png)
+
+The nightly reconciliation. For each provider it shows how many provider records and Conduit payments were compared, and whether the check was clean. Findings are grouped into eight kinds, such as "money at provider, no payment here" or "amount differs". Nothing is fixed automatically; each finding waits for a person to mark it reviewed.
+
 ## Run it
 
 ```bash
@@ -134,6 +167,94 @@ A Razorpay payment starts as an order. If nobody pays it, it would sit at `creat
 - "Mark reviewed" and "Check now" appear only when `ADMIN_TOKEN` is set. Set the same value on the API with `ADMIN_ENABLED=true`. The mock-provider switch uses this same token.
 - `make seed` adds ten sample mock payments (USD and INR, some refunded or canceled) to a running API.
 - Totals are shown per currency and never added together.
+
+## Observability
+
+`docker compose up --build` also starts Prometheus, Grafana and Jaeger. Ports are bound to this computer only. Details and the list of metrics are in [observability/README.md](observability/README.md).
+
+| What | Where | For |
+| --- | --- | --- |
+| Grafana | http://localhost:3001 | The "Conduit overview" dashboard. No login needed to look. |
+| Prometheus | http://localhost:9090 | Stores the numbers the API serves at `/metrics`. |
+| Jaeger | http://localhost:16686 | One trace per request: HTTP, SQL, Redis and the provider call. Pick service `conduit-api`. |
+
+### A failover, seen in Grafana
+
+![Grafana dashboard during a provider failure](docs/images/grafana-failover.png)
+
+This is a 3-minute test with a steady 2 payments a second, with the mock provider first in the routing order. For about 70 seconds in the middle the mock provider was switched off.
+
+- **Provider calls per second:** the red line (`mock unavailable`) rises as the mock starts failing. After a few failed calls the breaker opens, so the mock stops getting traffic. The Razorpay and Stripe lines rise as they take over.
+- **Failovers and breaker trips:** the green line is payments that worked only because another provider took over. The yellow line is the breaker opening for the mock.
+- **Payments by new status:** payments kept being authorized and captured the whole time. All 379 payments in the test succeeded.
+- **Circuit breaker:** all three are `closed` again at the end, because the mock came back and passed its test call.
+- **Latency:** while Stripe and Razorpay were serving, create-payment latency rose to between 1 and 2.5 seconds. In the "Provider latency p95" panel, Stripe's test API is the slow one (about 2 seconds), Razorpay is far quicker (roughly 0.1 to 0.2 seconds) and the mock answers in about a millisecond. Latency dropped again when traffic returned to the mock.
+
+### The numbers, in Prometheus
+
+![Prometheus table of provider calls](docs/images/prometheus-provider-calls.png)
+
+The query `sum by (provider, outcome) (conduit_provider_calls_total)` counts provider calls by result. `unavailable` means the provider was in trouble. `declined` is a normal "no" from the provider (for example a declined card), not a sign of trouble. Counters start again from zero when the API restarts.
+
+### One request, step by step
+
+![A Jaeger trace of one create-payment request that failed over](docs/images/jaeger-failover-trace.png)
+
+A single `POST /payments` that took 91 ms, with 33 spans: database queries, Redis calls and the provider calls. There are two `provider.authorize` spans. The first, on the mock provider, ended after 0.07 ms with the error `provider_down`. The second, on Razorpay, took 68 ms and succeeded. Each span carries the provider name and the payment id, so you can see exactly which provider handled which attempt.
+
+### Try a failover yourself
+
+The mock provider has a demo switch. It is off by default and needs an admin token. By default real providers come first in the routing order and the mock is last, so reorder the rules to see the mock fail over to a real provider. Put these in `.env`:
+
+```bash
+ADMIN_ENABLED=true
+ADMIN_TOKEN=pick-a-long-random-value
+ROUTING_RULES={"USD":["mock","stripe"],"INR":["mock","razorpay","stripe"]}
+```
+
+Restart the API, send payments, then switch the mock off and on again:
+
+```bash
+curl -X POST localhost:8000/admin/providers/mock \
+  -H "X-Admin-Token: $ADMIN_TOKEN" -H 'content-type: application/json' -d '{"down": true}'
+# watch Grafana, then:
+curl -X POST localhost:8000/admin/providers/mock \
+  -H "X-Admin-Token: $ADMIN_TOKEN" -H 'content-type: application/json' -d '{"down": false}'
+```
+
+`{"failure_rate": 0.3}` makes it flaky instead of down, and `{"latency_ms": 2000}` makes it slow.
+
+## Benchmarks
+
+A separate rig in [bench/](bench/README.md) (its own database, a fake Stripe that answers in 25 ms, Toxiproxy to break the link, and k6 for load) measures capacity, correctness and fault handling. Full tables are in [bench/RESULTS.md](bench/RESULTS.md).
+
+**Everything runs on one laptop (Apple M3), against a pretend provider.** The numbers describe Conduit on that setup. They say nothing about real Stripe or Razorpay, or about any other machine.
+
+![Benchmark results: load rig and capacity chart](docs/images/explainer-benchmarks.jpg)
+
+| Question | Result |
+| --- | --- |
+| How many payments per second? | One API worker keeps up to 200 a second (p95 37 ms). Four workers keep up to 300 a second (p95 87 ms) and finish 485 a second when asked for 600. Past the limit, answers stay correct but queue up. |
+| Is the money right under load? | 50 full payment lives a second for a minute (create, capture, partial refund, read): 12,004 requests, none wrong. Ledger debits equal credits everywhere, and the provider's own counts equal Conduit's. |
+| Does a repeated request ever charge twice? | 300 idempotency keys, each sent 10 times at once: 300 payments, 0 duplicates. |
+| What if the provider breaks? | Refused or cut connections: 100% of payments succeeded and the provider was dropped within seconds. A provider that is slow or never answers was a real problem; see below. |
+
+### What the fault tests found, and what changed
+
+The first run of the fault tests found a real flaw. Conduit holds a database connection while it waits for the provider, and the pool has only 15. When a provider was slow or silent, all 15 connections were stuck waiting, and even plain reads queued for up to 30 seconds. A merely slow provider also never counted as failing, so it was never switched off.
+
+![The finding, and the results before and after the first fix](docs/images/explainer-bug-and-fix.jpg)
+
+The first fix is in place: a 3-second deadline on every provider call (`PROVIDER_TIMEOUT_SECONDS`), and a call slower than 1 second counts as a bad call (`PROVIDER_SLOW_SECONDS`), so the router moves to the next provider.
+
+| Stripe is... | Succeeded, before → after | Typical wait, before → after | Slowest 5%, before → after |
+| --- | --- | --- | --- |
+| 1.5 s slower | 100% → 100% | 16.7 s → 12 ms | 29.7 s → 12.1 s |
+| silent (never answers) | 20.5% → 93.4% | 33.8 s → 11.4 s | 39.5 s → 31.6 s |
+
+This is better, not finished. In the never-answers case about 7% of payments still failed, and the provider was not used again in the 45 seconds after it recovered (most likely because the one-minute health window still remembered the bad calls; not confirmed). The proper fix is to not hold a database connection during the provider call: save "attempt started", call the provider, then save the result in a second short step. That is not done. See the "known limit" item under [Design notes](#design-notes).
+
+Two more honest notes from the benchmark work: an early "4 workers" run was really 1 worker, because the test harness restarted the API container with default settings. The rig now counts worker processes and checks the container was never restarted. And when a call fails after the provider has already done the work (a cut connection), the provider can hold a payment Conduit has no record of. Reconciliation exists to catch exactly that.
 
 ## Develop
 

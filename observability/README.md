@@ -9,6 +9,12 @@ bound to this computer only.
 | Prometheus | http://localhost:9090 | Stores the numbers. Try the query `conduit_provider_calls_total`. |
 | Jaeger | http://localhost:16686 | One trace per request: HTTP, SQL, Redis, and the provider call. Pick service `conduit-api`. |
 
+## What it looks like
+
+![Grafana during a provider failure](../docs/images/grafana-failover.png)
+
+The "Conduit overview" dashboard during a test in which the mock provider was switched off for about 70 seconds. The breaker opens, Stripe and Razorpay take over, and payments keep succeeding. The main README explains each panel and shows the Prometheus table and a Jaeger trace of a payment that failed over: see [Observability](../README.md#observability).
+
 ## Where the numbers come from
 
 The API serves them at `GET /metrics` (Prometheus text). Prometheus asks every 5 seconds.
