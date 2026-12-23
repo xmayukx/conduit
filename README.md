@@ -5,7 +5,7 @@ Payment orchestration engine: one API in front of several payment providers, wit
 ## Run it
 
 ```bash
-docker compose up --build        # API on :8000, Postgres on :5433, Redis on :6379
+docker compose up --build        # API :8000, dashboard :3000, Postgres :5433, Redis :6379
 curl -X POST localhost:8000/payments \
   -H 'Idempotency-Key: order-1' -H 'content-type: application/json' \
   -d '{"amount": 12999, "currency": "usd"}'
@@ -20,6 +20,9 @@ Amounts are integer minor units (cents, paise). Supported currencies are `INR` a
 - `POST /webhooks/stripe`, `POST /webhooks/razorpay` (signed by the provider)
 - `GET /payments/{id}/ledger` (money lines per transaction, and totals per account)
 - `GET /providers/health` (success rate and circuit-breaker state per provider)
+- `GET /payments` (newest first; filters `status`, `provider`, `currency`, `q` for an id; `limit` up to 100 and `offset`)
+- `GET /summary?hours=24` (per currency: volume, refunds, net, success rate; plus failovers and open findings)
+- `GET /reconciliation/summary | findings | runs` (read), and with the admin token `POST /reconciliation/findings/{id}/review` and `POST /reconciliation/runs`
 - `GET /healthz`, `GET /readyz`
 
 `POST /payments` accepts an optional `"provider": "mock" | "stripe" | "razorpay"`. It defaults to `DEFAULT_PROVIDER`.
@@ -106,6 +109,31 @@ The outbox saves one message per status change (`payment.authorized`, `payment.c
 
 Tests (`tests/test_ledger_*.py`): Hypothesis checks the posting rules with random amounts and fee rates, and a stateful test runs random histories (create, capture, cancel, refund, provider failures, replayed and out-of-order webhooks) and checks after every step that debits equal credits per currency, each payment's ledger matches its state, and the outbox has one message per change. Set `LEDGER_EXAMPLES` for more runs. The Postgres run (see Develop) also checks the append-only triggers.
 
+## Reconciliation
+
+Once a day (and on start) a job asks each provider for its own list of payments and compares it with our payments and ledger. Run it by hand with `make reconcile`, or `python -m conduit.reconcile --provider stripe --hours 48`. Docker Compose runs it as the `reconciler` service.
+
+It writes findings, never fixes. There are eight kinds: money at the provider with no payment here, a payment here the provider has no record of, amount, currency, status or refund differences, the same money held twice, and a payment whose ledger disagrees with its status. A finding stays `open` until a person marks it `reviewed`, and turns `resolved` by itself when a later run no longer sees the problem.
+
+- Payments newer than `RECON_SETTLE_SECONDS` are skipped, because a webhook may still be on its way.
+- If a provider's report cannot be read in full, the run is recorded as failed and changes no findings. A partial list would look like a lot of missing payments.
+- Each provider has its own lock, so two copies of the job cannot step on each other.
+- The mock provider keeps its own books in Redis, so it can be checked the same way.
+- Amounts in findings are written in major units (`10.00 USD`).
+
+## Expiry
+
+A Razorpay payment starts as an order. If nobody pays it, it would sit at `created` forever. Every `EXPIRY_POLL_SECONDS` the API looks for orders older than `PAYMENT_EXPIRY_MINUTES` and asks Razorpay what is on them. Only when Razorpay says nothing was paid does the payment become `canceled`. If it was paid (a webhook got lost), the payment is left alone and gets a note on its timeline for a person to look at. If Razorpay cannot be reached, nothing changes.
+
+## Dashboard
+
+`dashboard/` is a Next.js app (see `dashboard/README.md`). It shows payments, provider health, a payment's timeline and ledger, and reconciliation findings, and has buttons to capture, cancel and refund. Pages are rendered on the server and call the API from there, so the admin token is never sent to the browser.
+
+- **It has no login.** Keep it on a private network. Anyone who can open it can use its buttons.
+- "Mark reviewed" and "Check now" appear only when `ADMIN_TOKEN` is set. Set the same value on the API with `ADMIN_ENABLED=true`. The mock-provider switch uses this same token.
+- `make seed` adds ten sample mock payments (USD and INR, some refunded or canceled) to a running API.
+- Totals are shown per currency and never added together.
+
 ## Develop
 
 ```bash
@@ -114,6 +142,7 @@ uv run pytest -q                 # SQLite + fake Redis, no services needed
 docker compose exec db createdb -U conduit conduit_test   # once; the fixtures drop tables, so never point tests at your dev database
 TEST_DATABASE_URL=postgresql+asyncpg://conduit:conduit@localhost:5433/conduit_test uv run pytest -q
 uv run ruff check . && uv run alembic check
+cd dashboard && npm ci && npm run lint && npm run typecheck && npm test && npm run build
 ```
 
 ## Design notes
