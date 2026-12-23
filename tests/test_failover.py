@@ -369,3 +369,35 @@ async def test_unknown_currency_error_types_are_conduit_errors():
 
     assert issubclass(UnsupportedCurrency, ConduitError)
     assert issubclass(ProviderUnavailable, ConduitError)
+
+
+# ---- a slow provider is treated like a failing one ----
+
+
+class Slow(Scripted):
+    async def authorize(self, **kw):
+        await asyncio.sleep(0.05)
+        return await super().authorize(**kw)
+
+
+async def test_a_provider_that_answers_slowly_loses_traffic(make_client):
+    p = {"stripe": Slow("stripe"), "mock": Scripted("mock")}
+    client = await make_client(p, provider_slow_seconds=0.01)
+    # Health needs a handful of calls before it judges (breaker_min_calls is 5).
+    for _ in range(5):
+        body = (await pay(client)).json()
+        assert (body["status"], body["provider"]) == ("authorized", "stripe")  # it did the work
+    later = [(await pay(client)).json()["provider"] for _ in range(3)]
+    assert later == ["mock", "mock", "mock"]  # but slowness is held against it
+
+
+async def test_slowness_is_ignored_when_the_limit_is_off(make_client):
+    p = {"stripe": Slow("stripe"), "mock": Scripted("mock")}
+    client = await make_client(p, provider_slow_seconds=0)
+    assert [(await pay(client)).json()["provider"] for _ in range(3)] == ["stripe"] * 3
+
+
+async def test_a_fast_provider_is_not_demoted(make_client):
+    p = trio()
+    client = await make_client(p, provider_slow_seconds=5)
+    assert [(await pay(client)).json()["provider"] for _ in range(3)] == ["stripe"] * 3

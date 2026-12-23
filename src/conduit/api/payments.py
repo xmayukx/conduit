@@ -35,6 +35,7 @@ def _svc(request: Request, session: AsyncSession) -> PaymentService:
         fee_bps=request.app.state.settings.fee_basis_points,
         router=request.app.state.router,
         max_attempts=request.app.state.settings.failover_max_attempts,
+        slow_seconds=request.app.state.settings.provider_slow_seconds,
     )
 
 

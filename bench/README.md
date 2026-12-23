@@ -36,3 +36,24 @@ uv run python bench/run.py report       # rewrite RESULTS.md
   restarted while it ran (an early version of this rig did restart it and mislabelled a
   1-worker run as 4 workers).
 - A single 30-second run is one sample. Repeats at the same load differed by up to 2x in p95.
+
+## What the first chaos run found, and what changed
+
+The first run showed that a slow or silent provider froze the whole API: each provider call holds
+one of the 15 database connections while it waits, so slow calls used them all up. Conduit then
+got a 3 second provider deadline (`PROVIDER_TIMEOUT_SECONDS`) and treated calls slower than 1 second
+(`PROVIDER_SLOW_SECONDS`) as unhealthy. The old numbers are kept in `results/before-fix/`.
+
+| 45 s fault at 50 payments/s | Succeeded | Typical wait (p50) | Slowest 5% (p95) |
+| --- | --- | --- | --- |
+| Provider 1.5 s slower, before | 100% | 16.7 s | 29.7 s |
+| Provider 1.5 s slower, after | 100% | 12 ms | 12.1 s |
+| Provider never answers, before | 20.5% | 33.8 s | 39.5 s |
+| Provider never answers, after | 93.4% | 11.4 s | 31.6 s |
+
+Refused and cut connections were re-run after the change and did not get worse. What is left: a
+silent provider still costs about 6 s per payment (3 s deadline, one retry with the same key) and
+about 7% of payments failed in that run. Not holding a database connection during the provider call
+would remove the cause rather than shorten it. Neither provider was used again within the 45 s
+after recovery, most likely because the 60 s health window still remembered the bad calls (not
+confirmed).

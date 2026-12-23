@@ -1,7 +1,7 @@
 {
   "environment": {
-    "date_utc": "2026-12-23 09:30",
-    "git_commit": "ed059df",
+    "date_utc": "2026-12-23 10:37",
+    "git_commit": "f0ba885",
     "machine": "Apple M3, Darwin arm64",
     "docker_cpus": 8,
     "docker_memory_gb": 7.7,
@@ -22,55 +22,55 @@
   "phases": {
     "before": {
       "seconds": 30,
-      "requests": 1501,
-      "succeeded": 1501,
+      "requests": 1500,
+      "succeeded": 1500,
       "success_pct": 100.0,
-      "p50_ms": 32.2,
-      "p95_ms": 34.4,
-      "p99_ms": 61.4,
-      "max_ms": 124.5,
+      "p50_ms": 32.0,
+      "p95_ms": 34.1,
+      "p99_ms": 38.1,
+      "max_ms": 86.5,
       "served_by": {
-        "stripe": 1501
+        "stripe": 1500
       }
     },
     "fault": {
       "seconds": 45,
-      "requests": 293,
-      "succeeded": 60,
-      "success_pct": 20.48,
-      "p50_ms": 33782.2,
-      "p95_ms": 39504.7,
-      "p99_ms": 39754.1,
-      "max_ms": 40179.1,
+      "requests": 1410,
+      "succeeded": 1317,
+      "success_pct": 93.4,
+      "p50_ms": 11365.6,
+      "p95_ms": 31616.1,
+      "p99_ms": 34273.6,
+      "max_ms": 40404.3,
       "served_by": {
-        "mock": 60
+        "mock": 1316,
+        "stripe": 1
       }
     },
     "after": {
       "seconds": 45,
-      "requests": 2858,
-      "succeeded": 2858,
+      "requests": 1858,
+      "succeeded": 1858,
       "success_pct": 100.0,
-      "p50_ms": 33.4,
-      "p95_ms": 29667.7,
-      "p99_ms": 34051.2,
-      "max_ms": 44655.2,
+      "p50_ms": 5.1,
+      "p95_ms": 7.3,
+      "p99_ms": 27.2,
+      "max_ms": 221.9,
       "served_by": {
-        "mock": 31,
-        "stripe": 2827
+        "mock": 1858
       }
     }
   },
-  "failed_calls_to_the_provider_during_the_fault": 60,
-  "seconds_until_failed_calls_stopped": 40.9,
-  "seconds_from_fix_until_provider_used_again": 0.2,
+  "failed_calls_to_the_provider_during_the_fault": 96,
+  "seconds_until_failed_calls_stopped": 43.0,
+  "seconds_from_fix_until_provider_used_again": null,
   "breaker_states_seen_during_fault": [
     "closed"
   ],
-  "failovers": 60.0,
+  "failovers": 96.0,
   "payments_left_stuck_in_created": 0,
   "books": {
-    "payments": 5008,
+    "payments": 5266,
     "ledger_transactions": 0,
     "unbalanced_transactions": 0,
     "currencies_where_debits_differ_from_credits": 0,
@@ -79,13 +79,13 @@
   },
   "provider_vs_conduit": {
     "provider_says": {
-      "payment_intents_created": 4977,
+      "payment_intents_created": 2188,
       "captured": 0,
       "refunds": 0,
       "canceled": 0
     },
     "conduit_says": {
-      "created": 4917,
+      "created": 2092,
       "captured": 0,
       "refunds": 0
     },

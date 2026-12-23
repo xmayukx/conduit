@@ -1,0 +1,95 @@
+{
+  "environment": {
+    "date_utc": "2026-12-23 09:22",
+    "git_commit": "ed059df",
+    "machine": "Apple M3, Darwin arm64",
+    "docker_cpus": 8,
+    "docker_memory_gb": 7.7,
+    "api_workers": 1,
+    "provider": "fake Stripe, 25 ms per call, behind Toxiproxy (not the real internet)",
+    "note": "Load generator, API, Postgres (in memory), Redis and the fake provider all share one computer."
+  },
+  "fault": {
+    "name": "refused",
+    "what": "provider refuses connections (server down)",
+    "rate_per_second": 50,
+    "phases_seconds": {
+      "before": 30,
+      "fault": 45,
+      "after": 45
+    }
+  },
+  "phases": {
+    "before": {
+      "seconds": 30,
+      "requests": 1500,
+      "succeeded": 1500,
+      "success_pct": 100.0,
+      "p50_ms": 33.2,
+      "p95_ms": 362.9,
+      "p99_ms": 778.8,
+      "max_ms": 874.1,
+      "served_by": {
+        "stripe": 1500
+      }
+    },
+    "fault": {
+      "seconds": 45,
+      "requests": 2252,
+      "succeeded": 2252,
+      "success_pct": 100.0,
+      "p50_ms": 5.6,
+      "p95_ms": 15.6,
+      "p99_ms": 168.7,
+      "max_ms": 364.5,
+      "served_by": {
+        "mock": 2251,
+        "stripe": 1
+      }
+    },
+    "after": {
+      "seconds": 45,
+      "requests": 1867,
+      "succeeded": 1867,
+      "success_pct": 100.0,
+      "p50_ms": 7.4,
+      "p95_ms": 33.9,
+      "p99_ms": 60.2,
+      "max_ms": 215.5,
+      "served_by": {
+        "mock": 1021,
+        "stripe": 846
+      }
+    }
+  },
+  "failed_calls_to_the_provider_during_the_fault": 110,
+  "seconds_until_failed_calls_stopped": 2.6,
+  "seconds_from_fix_until_provider_used_again": 20.5,
+  "breaker_states_seen_during_fault": [
+    "closed"
+  ],
+  "failovers": 110.0,
+  "payments_left_stuck_in_created": 0,
+  "books": {
+    "payments": 6201,
+    "ledger_transactions": 0,
+    "unbalanced_transactions": 0,
+    "currencies_where_debits_differ_from_credits": 0,
+    "captured_payments_without_a_capture_entry": 0,
+    "payments_whose_refund_total_differs_from_the_ledger": 0
+  },
+  "provider_vs_conduit": {
+    "provider_says": {
+      "payment_intents_created": 2930,
+      "captured": 0,
+      "refunds": 0,
+      "canceled": 0
+    },
+    "conduit_says": {
+      "created": 2929,
+      "captured": 0,
+      "refunds": 0
+    },
+    "match": false
+  }
+}

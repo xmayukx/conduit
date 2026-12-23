@@ -1,7 +1,7 @@
 {
   "environment": {
-    "date_utc": "2026-12-23 09:32",
-    "git_commit": "ed059df",
+    "date_utc": "2026-12-23 10:43",
+    "git_commit": "f0ba885",
     "machine": "Apple M3, Darwin arm64",
     "docker_cpus": 8,
     "docker_memory_gb": 7.7,
@@ -22,15 +22,15 @@
   "phases": {
     "before": {
       "seconds": 30,
-      "requests": 1500,
-      "succeeded": 1500,
+      "requests": 1501,
+      "succeeded": 1501,
       "success_pct": 100.0,
-      "p50_ms": 32.9,
-      "p95_ms": 36.2,
-      "p99_ms": 87.1,
-      "max_ms": 254.0,
+      "p50_ms": 31.9,
+      "p95_ms": 33.9,
+      "p99_ms": 35.7,
+      "max_ms": 65.6,
       "served_by": {
-        "stripe": 1500
+        "stripe": 1501
       }
     },
     "fault": {
@@ -38,13 +38,12 @@
       "requests": 2252,
       "succeeded": 2252,
       "success_pct": 100.0,
-      "p50_ms": 5.8,
-      "p95_ms": 115.0,
-      "p99_ms": 475.3,
-      "max_ms": 781.9,
+      "p50_ms": 5.4,
+      "p95_ms": 58.6,
+      "p99_ms": 74.6,
+      "max_ms": 271.7,
       "served_by": {
-        "mock": 2251,
-        "stripe": 1
+        "mock": 2252
       }
     },
     "after": {
@@ -52,26 +51,26 @@
       "requests": 1858,
       "succeeded": 1858,
       "success_pct": 100.0,
-      "p50_ms": 5.7,
-      "p95_ms": 33.3,
-      "p99_ms": 35.3,
-      "max_ms": 111.8,
+      "p50_ms": 6.0,
+      "p95_ms": 33.5,
+      "p99_ms": 39.7,
+      "max_ms": 127.1,
       "served_by": {
-        "mock": 1332,
-        "stripe": 526
+        "mock": 1148,
+        "stripe": 710
       }
     }
   },
   "failed_calls_to_the_provider_during_the_fault": 113,
-  "seconds_until_failed_calls_stopped": 2.8,
-  "seconds_from_fix_until_provider_used_again": 26.7,
+  "seconds_until_failed_calls_stopped": 2.4,
+  "seconds_from_fix_until_provider_used_again": 23.0,
   "breaker_states_seen_during_fault": [
     "closed"
   ],
   "failovers": 113.0,
   "payments_left_stuck_in_created": 0,
   "books": {
-    "payments": 6200,
+    "payments": 6202,
     "ledger_transactions": 0,
     "unbalanced_transactions": 0,
     "currencies_where_debits_differ_from_credits": 0,
@@ -80,13 +79,13 @@
   },
   "provider_vs_conduit": {
     "provider_says": {
-      "payment_intents_created": 2730,
+      "payment_intents_created": 2915,
       "captured": 0,
       "refunds": 0,
       "canceled": 0
     },
     "conduit_says": {
-      "created": 2617,
+      "created": 2802,
       "captured": 0,
       "refunds": 0
     },

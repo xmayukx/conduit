@@ -36,6 +36,7 @@ class PaymentService:
         fee_bps: int,
         router: Router | None = None,
         max_attempts: int = 3,
+        slow_seconds: float = 0.0,
     ):
         self.session = session
         self.providers = providers
@@ -43,6 +44,7 @@ class PaymentService:
         self.fee_bps = fee_bps
         self.router = router
         self.max_attempts = max_attempts
+        self.slow_seconds = slow_seconds
 
     def _provider(self, name: str | None) -> PaymentProvider:
         try:
@@ -170,6 +172,10 @@ class PaymentService:
             return
         # A decline is a normal answer from a healthy provider. Only trouble counts against it.
         healthy = result.ok or not result.soft
+        # A call that worked but took too long still holds a database connection the whole time,
+        # so a slow provider is treated like a failing one: the router moves on.
+        if self.slow_seconds and time.monotonic() - started > self.slow_seconds:
+            healthy = False
         try:
             await self.router.breaker.record(
                 name,

@@ -44,6 +44,14 @@ class Settings(BaseSettings):
     breaker_failure_ratio: float = Field(default=0.5, gt=0, le=1)
     breaker_cooldown_seconds: int = Field(default=30, ge=1)
 
+    # A provider that is slow ties up a database connection per call (the pool is small), so a
+    # slow or silent provider can stall the whole API. These two limits keep that short.
+    # The deadline is per network step (connect, send, read), not for the whole call.
+    provider_timeout_seconds: float = Field(default=3.0, gt=0)
+    # A call that works but takes longer than this counts against the provider's health, so the
+    # router moves to the next provider. 0 turns this off.
+    provider_slow_seconds: float = Field(default=1.0, ge=0)
+
     # Demo switch for the mock provider. Off unless both are set. Never on a public server.
     admin_enabled: bool = False
     admin_token: str = ""

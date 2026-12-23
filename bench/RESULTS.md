@@ -65,42 +65,42 @@ Reading it: while the system keeps up, a payment takes about 32 ms, and 25 of th
 
 | Fault | Success during fault | p50 | p95 | Failed calls to provider | Seconds from fix until provider used again | Payments at provider that Conduit has no record of |
 | --- | --- | --- | --- | --- | --- | --- |
-| provider refuses connections (server down) | 100.0% | 6 ms | 16 ms | 110 | 20.5 | 1 |
-| provider cuts every connection mid-call | 100.0% | 6 ms | 115 ms | 113 | 26.7 | 113 |
-| provider answers, but 1.5 seconds slower | 100.0% | 16.7 s | 29.7 s | 0 | 0.1 | 0 |
-| provider accepts the connection and never answers (the worst kind) | 20.48% | 33.8 s | 39.5 s | 60 | 0.2 | 60 |
+| provider refuses connections (server down) | 100.0% | 5 ms | 9 ms | 111 | 25.3 | 2 |
+| provider cuts every connection mid-call | 100.0% | 5 ms | 59 ms | 113 | 23.0 | 113 |
+| provider answers, but 1.5 seconds slower | 100.0% | 12 ms | 12.1 s | 0 |  | 0 |
+| provider accepts the connection and never answers (the worst kind) | 93.4% | 11.4 s | 31.6 s | 96 |  | 96 |
 
 **refused: provider refuses connections (server down)**
 
 | Phase | Requests | Success | p50 | p95 | p99 | Max | Served by |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| before | 1500 | 100.0% | 33 ms | 363 ms | 779 ms | 874 ms | stripe 1500 |
-| fault | 2252 | 100.0% | 6 ms | 16 ms | 169 ms | 364 ms | mock 2251, stripe 1 |
-| after | 1867 | 100.0% | 7 ms | 34 ms | 60 ms | 216 ms | mock 1021, stripe 846 |
+| before | 1501 | 100.0% | 32 ms | 34 ms | 41 ms | 85 ms | stripe 1501 |
+| fault | 2252 | 100.0% | 5 ms | 9 ms | 191 ms | 350 ms | mock 2252 |
+| after | 1859 | 100.0% | 6 ms | 34 ms | 44 ms | 186 ms | mock 1261, stripe 598 |
 
 **reset: provider cuts every connection mid-call**
 
 | Phase | Requests | Success | p50 | p95 | p99 | Max | Served by |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| before | 1500 | 100.0% | 33 ms | 36 ms | 87 ms | 254 ms | stripe 1500 |
-| fault | 2252 | 100.0% | 6 ms | 115 ms | 475 ms | 782 ms | mock 2251, stripe 1 |
-| after | 1858 | 100.0% | 6 ms | 33 ms | 35 ms | 112 ms | mock 1332, stripe 526 |
+| before | 1501 | 100.0% | 32 ms | 34 ms | 36 ms | 66 ms | stripe 1501 |
+| fault | 2252 | 100.0% | 5 ms | 59 ms | 75 ms | 272 ms | mock 2252 |
+| after | 1858 | 100.0% | 6 ms | 34 ms | 40 ms | 127 ms | mock 1148, stripe 710 |
 
 **slow: provider answers, but 1.5 seconds slower**
 
 | Phase | Requests | Success | p50 | p95 | p99 | Max | Served by |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| before | 1500 | 100.0% | 32 ms | 34 ms | 38 ms | 76 ms | stripe 1500 |
-| fault | 426 | 100.0% | 16.7 s | 29.7 s | 30.8 s | 31.2 s | stripe 426 |
-| after | 2795 | 100.0% | 33 ms | 28.0 s | 30.8 s | 39.1 s | stripe 2795 |
+| before | 1500 | 100.0% | 32 ms | 34 ms | 46 ms | 87 ms | stripe 1500 |
+| fault | 1864 | 100.0% | 12 ms | 12.1 s | 13.5 s | 17.4 s | mock 1676, stripe 188 |
+| after | 1860 | 100.0% | 5 ms | 7 ms | 8 ms | 46 ms | mock 1860 |
 
 **blackhole: provider accepts the connection and never answers (the worst kind)**
 
 | Phase | Requests | Success | p50 | p95 | p99 | Max | Served by |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| before | 1501 | 100.0% | 32 ms | 34 ms | 61 ms | 124 ms | stripe 1501 |
-| fault | 293 | 20.48% | 33.8 s | 39.5 s | 39.8 s | 40.2 s | mock 60 |
-| after | 2858 | 100.0% | 33 ms | 29.7 s | 34.1 s | 44.7 s | mock 31, stripe 2827 |
+| before | 1500 | 100.0% | 32 ms | 34 ms | 38 ms | 86 ms | stripe 1500 |
+| fault | 1410 | 93.4% | 11.4 s | 31.6 s | 34.3 s | 40.4 s | mock 1316, stripe 1 |
+| after | 1858 | 100.0% | 5 ms | 7 ms | 27 ms | 222 ms | mock 1858 |
 
 Payments left stuck in `created` after every run: 0, 0, 0, 0. Ledger checks after every run: all zero.
 

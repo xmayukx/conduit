@@ -362,3 +362,22 @@ def test_the_stripe_address_can_be_changed_for_the_benchmark_rig_and_defaults_to
         Settings(stripe_secret_key="sk_test_x", stripe_base_url="http://toxiproxy:22000"), redis
     )["stripe"]
     assert str(rig._client.base_url).startswith("http://toxiproxy:22000")
+
+
+def test_the_provider_deadline_comes_from_settings():
+    import fakeredis
+
+    from conduit.config import Settings
+    from conduit.providers.registry import build_registry
+
+    redis = fakeredis.FakeAsyncRedis(decode_responses=True)
+    s = Settings(
+        stripe_secret_key="sk_test_x",
+        razorpay_key_id="rzp_test_x",
+        razorpay_key_secret="s",
+        provider_timeout_seconds=2.5,
+    )
+    reg = build_registry(s, redis)
+    assert reg["stripe"]._client.timeout.read == 2.5
+    assert reg["razorpay"]._client.timeout.read == 2.5
+    assert Settings().provider_timeout_seconds == 3.0
