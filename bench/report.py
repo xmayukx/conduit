@@ -36,8 +36,16 @@ def write_report(results: Path, target: Path) -> None:
             f"Provider: {env['provider']}.",
             f"**{env['note']}** The numbers below describe Conduit on this one computer. They are not "
             "a promise about any other setup, and they say nothing about real Stripe or Razorpay.",
-            "",
         ]
+        chaos = load(results, "chaos-refused")
+        if chaos and chaos["environment"]["git_commit"] != env["git_commit"]:
+            ce = chaos["environment"]
+            out.append(
+                f"The four fault runs in section 4 were redone later ({ce['date_utc']} UTC), after the "
+                "provider timeout fix (commit `31bd853`). The fix was not committed yet when they ran, "
+                f"so their own record says `{ce['git_commit']}`. Sections 1 to 3 are from before the fix."
+            )
+        out.append("")
 
     out += [
         "## 1. How many payments per second?",

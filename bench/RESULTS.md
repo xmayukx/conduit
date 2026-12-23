@@ -3,6 +3,7 @@
 Run on 2026-12-23 09:09 UTC at commit `ed059df`. Machine: Apple M3, Darwin arm64; Docker has 8 CPUs and 7.7 GB.
 Provider: fake Stripe, 25 ms per call, behind Toxiproxy (not the real internet).
 **Load generator, API, Postgres (in memory), Redis and the fake provider all share one computer.** The numbers below describe Conduit on this one computer. They are not a promise about any other setup, and they say nothing about real Stripe or Razorpay.
+The four fault runs in section 4 were redone later (2026-12-23 10:40 UTC), after the provider timeout fix (commit `31bd853`). The fix was not committed yet when they ran, so their own record says `f0ba885`. Sections 1 to 3 are from before the fix.
 
 ## 1. How many payments per second?
 
