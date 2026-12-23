@@ -1,9 +1,9 @@
-import hmac
 from typing import Annotated
 
 from fastapi import APIRouter, Header, HTTPException, Request
 from redis.exceptions import RedisError
 
+from conduit.api.admin import require_admin
 from conduit.providers.mock import MockProvider
 from conduit.schemas import ProviderControl, ProviderHealthOut
 
@@ -37,15 +37,6 @@ async def providers_health(request: Request):
     return out
 
 
-def _admin(request: Request, token: str | None) -> None:
-    """Active only with ADMIN_ENABLED and an ADMIN_TOKEN. Otherwise it looks absent (404)."""
-    settings = request.app.state.settings
-    if not (settings.admin_enabled and settings.admin_token):
-        raise HTTPException(404, "Not Found")
-    if not token or not hmac.compare_digest(token, settings.admin_token):
-        raise HTTPException(401, "Bad admin token")
-
-
 @router.post("/admin/providers/{name}")
 async def control_provider(
     request: Request,
@@ -54,7 +45,7 @@ async def control_provider(
     x_admin_token: Annotated[str | None, Header()] = None,
 ):
     """Demo switch: make the mock provider slow, flaky or down, to watch failover happen."""
-    _admin(request, x_admin_token)
+    require_admin(request, x_admin_token)
     impl = request.app.state.providers.get(name)
     if impl is None:
         raise HTTPException(404, f"No provider named {name}")

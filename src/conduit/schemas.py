@@ -100,3 +100,92 @@ class ProviderControl(BaseModel):
     down: bool | None = None
     failure_rate: float | None = Field(default=None, ge=0, le=1)
     latency_ms: int | None = Field(default=None, ge=0, le=30_000)
+
+
+class PaymentPage(BaseModel):
+    items: list[PaymentOut]
+    total: int
+    limit: int
+    offset: int
+
+
+class CurrencySummary(BaseModel):
+    """Money in one currency. Currencies are never added together."""
+
+    currency: str
+    payments: int
+    captured_count: int
+    volume: int  # gross amount of captured payments, minor units
+    refunded: int
+    net: int  # volume - refunded
+    failed: int
+    success_rate: float | None  # authorized-or-better / (that + failed); None if neither
+
+
+class SummaryOut(BaseModel):
+    hours: int
+    since: datetime
+    currencies: list[CurrencySummary]
+    failovers: int  # payments that only succeeded because another provider took over
+    reconciliation_open: int
+
+
+class FindingOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    provider: str
+    kind: str
+    payment_id: str | None
+    reference: str | None
+    expected: str
+    actual: str
+    detail: str
+    status: str
+    first_run_id: int
+    last_run_id: int
+    created_at: datetime
+    updated_at: datetime
+    reviewed_at: datetime | None
+
+
+class FindingPage(BaseModel):
+    items: list[FindingOut]
+    total: int
+    limit: int
+    offset: int
+
+
+class RunOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    provider: str
+    status: str
+    window_start: datetime
+    window_end: datetime
+    started_at: datetime
+    finished_at: datetime | None
+    error: str | None
+    records_seen: int
+    payments_checked: int
+    findings_open: int
+
+
+class ReconciliationSummary(BaseModel):
+    open: int
+    reviewed: int
+    by_kind: dict[str, int]  # open findings only
+    last_runs: list[RunOut]  # the latest run of each provider
+
+
+class RunRequest(BaseModel):
+    providers: list[str] | None = Field(default=None, description="Omit to check every provider")
+
+
+class RunResultOut(BaseModel):
+    run_id: int | None
+    provider: str
+    status: str  # ok | failed | skipped
+    records_seen: int
+    payments_checked: int
+    findings_open: int
+    error: str | None

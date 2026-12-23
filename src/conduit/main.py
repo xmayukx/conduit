@@ -7,7 +7,7 @@ from redis.asyncio import Redis
 from sqlalchemy import text
 
 from conduit import errors
-from conduit.api import payments, webhooks
+from conduit.api import dashboard, payments, webhooks
 from conduit.api import providers as provider_api
 from conduit.config import Settings, get_settings
 from conduit.db import make_engine, make_sessionmaker
@@ -17,6 +17,7 @@ from conduit.idempotency import IdempotencyService
 from conduit.outbox import OutboxPublisher
 from conduit.providers.base import PaymentProvider
 from conduit.providers.registry import build_registry
+from conduit.reconcile import Reconciler
 from conduit.routing import Router, parse_rules
 from conduit.webhooks.worker import WebhookWorker
 
@@ -66,6 +67,7 @@ def create_app(
     worker = WebhookWorker(sessionmaker, settings, wakeup)
     publisher = OutboxPublisher(sessionmaker, redis, settings)
     sweeper = ExpirySweeper(sessionmaker, registry, settings)
+    reconciler = Reconciler(sessionmaker, registry, redis, settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -102,6 +104,7 @@ def create_app(
     app.state.webhook_worker = worker
     app.state.outbox_publisher = publisher
     app.state.expiry_sweeper = sweeper
+    app.state.reconciler = reconciler
     app.state.idempotency = IdempotencyService(
         redis, sessionmaker, settings.idempotency_lock_ttl, settings.idempotency_wait_seconds
     )
@@ -128,6 +131,7 @@ def create_app(
     app.include_router(payments.router)
     app.include_router(webhooks.router)
     app.include_router(provider_api.router)
+    app.include_router(dashboard.router)
     return app
 
 

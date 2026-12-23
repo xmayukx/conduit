@@ -1,11 +1,21 @@
-from typing import Annotated
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Body, Header, Request
+from fastapi import APIRouter, Body, Header, Query, Request
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from conduit import ledger
-from conduit.schemas import LedgerOut, PaymentCreate, PaymentDetail, PaymentOut, RefundRequest
+from conduit.models import Payment
+from conduit.schemas import (
+    LedgerOut,
+    PaymentCreate,
+    PaymentDetail,
+    PaymentOut,
+    PaymentPage,
+    RefundRequest,
+)
 from conduit.services.payments import PaymentService
+from conduit.state_machine import Status
 
 router = APIRouter(prefix="/payments", tags=["payments"])
 
@@ -35,6 +45,42 @@ async def create_payment(request: Request, payload: PaymentCreate, idempotency_k
         return 201, _out(payment)
 
     return await request.app.state.idempotency.execute(request, idempotency_key, work)
+
+
+@router.get("", response_model=PaymentPage)
+async def list_payments(
+    request: Request,
+    status: Literal[tuple(s.value for s in Status)] | None = None,  # type: ignore[valid-type]
+    provider: Annotated[str | None, Query(max_length=32)] = None,
+    currency: Annotated[str | None, Query(min_length=3, max_length=3)] = None,
+    q: Annotated[str | None, Query(max_length=40, description="Part of a payment id")] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    offset: Annotated[int, Query(ge=0)] = 0,
+):
+    """Newest first. Meant for the dashboard's payments table."""
+    where = []
+    if status:
+        where.append(Payment.status == status)
+    if provider:
+        where.append(Payment.provider == provider)
+    if currency:
+        where.append(Payment.currency == currency.upper())
+    if q:
+        escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        where.append(Payment.id.like(f"%{escaped}%", escape="\\"))
+    async with request.app.state.sessionmaker() as session:
+        total = await session.scalar(select(func.count()).select_from(Payment).where(*where))
+        rows = (
+            await session.execute(
+                select(Payment)
+                .where(*where)
+                .order_by(Payment.created_at.desc(), Payment.id.desc())
+                .limit(limit)
+                .offset(offset)
+            )
+        ).scalars()
+        items = [PaymentOut.model_validate(p) for p in rows]
+    return {"items": items, "total": total or 0, "limit": limit, "offset": offset}
 
 
 @router.get("/{payment_id}", response_model=PaymentDetail)
