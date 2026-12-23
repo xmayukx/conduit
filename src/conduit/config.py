@@ -46,6 +46,14 @@ class Settings(BaseSettings):
     admin_enabled: bool = False
     admin_token: str = ""
 
+    # Reconciliation. A payment younger than the settle time is left for the next run, so a
+    # request still in flight is not mistaken for a mismatch.
+    recon_settle_seconds: int = Field(default=120, ge=0)
+    recon_lookback_hours: int = Field(default=24, ge=1)
+    recon_overlap_seconds: int = Field(default=600, ge=0)
+    recon_hour_utc: int = Field(default=2, ge=0, le=23)
+    recon_lock_seconds: int = Field(default=900, ge=10)
+
     mock_latency_ms: int = 0
     mock_failure_rate: float = 0.0
 

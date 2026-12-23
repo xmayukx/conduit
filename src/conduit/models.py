@@ -153,3 +153,53 @@ class OutboxEvent(Base):
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     last_error: Mapped[str | None] = mapped_column(String(500))
+
+
+class ReconciliationRun(Base):
+    """One check of one provider's report against our books."""
+
+    __tablename__ = "reconciliation_runs"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    provider: Mapped[str] = mapped_column(String(32), index=True)
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    window_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # running -> ok | failed (the report could not be read: nothing was judged)
+    status: Mapped[str] = mapped_column(String(16), default="running")
+    error: Mapped[str | None] = mapped_column(String(500))
+    records_seen: Mapped[int] = mapped_column(Integer, default=0)
+    payments_checked: Mapped[int] = mapped_column(Integer, default=0)
+    findings_open: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class ReconciliationFinding(Base):
+    """One difference between a provider and us.
+
+    The fingerprint names the difference, so finding it again on the next run updates this
+    row instead of adding another. A finding that stops appearing is marked resolved. It is
+    never deleted and never fixed automatically: a person decides.
+    """
+
+    __tablename__ = "reconciliation_findings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    fingerprint: Mapped[str] = mapped_column(String(200), unique=True)
+    provider: Mapped[str] = mapped_column(String(32), index=True)
+    kind: Mapped[str] = mapped_column(String(32), index=True)
+    payment_id: Mapped[str | None] = mapped_column(String(32), index=True)
+    reference: Mapped[str | None] = mapped_column(String(64))
+    expected: Mapped[str] = mapped_column(String(255))
+    actual: Mapped[str] = mapped_column(String(255))
+    detail: Mapped[str] = mapped_column(String(255))
+    # open -> reviewed (a person looked) ; open | reviewed -> resolved (no longer seen)
+    status: Mapped[str] = mapped_column(String(16), default="open", index=True)
+    first_run_id: Mapped[int] = mapped_column(ForeignKey("reconciliation_runs.id"))
+    last_run_id: Mapped[int] = mapped_column(ForeignKey("reconciliation_runs.id"))
+    subject_created_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

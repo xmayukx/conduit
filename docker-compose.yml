@@ -34,6 +34,25 @@ services:
     depends_on:
       db: {condition: service_healthy}
       redis: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/healthz')"]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  # Compares each provider's own report with our books. Runs once on start, then every day
+  # at RECON_HOUR_UTC. Read-only on the providers; it only writes findings.
+  reconciler:
+    build: .
+    command: python -m conduit.reconcile --loop
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: postgresql+asyncpg://conduit:conduit@db:5432/conduit
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      api: {condition: service_healthy}
 
 volumes:
   pgdata:
