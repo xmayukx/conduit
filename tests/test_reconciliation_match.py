@@ -122,7 +122,7 @@ def test_a_payment_outside_the_due_set_is_not_expected_in_the_report():
 def test_amount_differs():
     p = pay()
     (f,) = run([rec(p, amount=999)], [p])
-    assert (f.kind, f.expected, f.actual) == (rc.AMOUNT_MISMATCH, "1000 USD", "999 USD")
+    assert (f.kind, f.expected, f.actual) == (rc.AMOUNT_MISMATCH, "10.00 USD", "9.99 USD")
 
 
 def test_currency_differs():
@@ -274,6 +274,36 @@ def test_ledger_wrong_on_refund_and_on_capture_are_two_separate_findings():
 def test_ledger_is_checked_even_when_the_provider_has_no_record_to_compare():
     p = replace(pay(status="failed"), ledger_captured=1000)
     assert kinds(run([], [p])) == [rc.LEDGER_MISMATCH]
+
+
+@pytest.mark.parametrize(
+    "minor,text",
+    [
+        (0, "0.00"),
+        (5, "0.05"),
+        (99, "0.99"),
+        (100, "1.00"),
+        (1050, "10.50"),
+        (12345678, "123456.78"),
+    ],
+)
+def test_amounts_in_findings_are_written_in_major_units(minor, text):
+    assert rc._major(minor) == text
+    assert rc._major(-minor) == (text if minor == 0 else "-" + text)
+
+
+def test_no_finding_shows_raw_minor_units_as_if_they_were_whole_dollars():
+    p = replace(
+        pay(status="partially_refunded", amount=1050, refunded_amount=300),
+        ledger_captured=1,
+        ledger_refunded=7,
+    )
+    got = run([rec(p, refunded_amount=250, amount=1049)], [p])
+    text = " ".join(f"{f.expected} {f.actual}" for f in got)
+    assert "10.50 USD" in text and "10.49 USD" in text
+    assert "3.00 USD refunded" in text and "2.50 USD refunded" in text
+    assert "0.01 USD captured in the ledger" in text and "0.07 USD refunded in the ledger" in text
+    assert "1050" not in text and "300 " not in text
 
 
 # --- fingerprints --------------------------------------------------------------------------------

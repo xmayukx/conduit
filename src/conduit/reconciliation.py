@@ -88,8 +88,15 @@ class Finding:
         return "|".join(parts)
 
 
+def _major(amount: int) -> str:
+    """Whole minor units (cents, paise) as a plain decimal: 1050 -> "10.50"."""
+    sign = "-" if amount < 0 else ""
+    whole, minor = divmod(abs(amount), 100)
+    return f"{sign}{whole}.{minor:02d}"
+
+
 def _money(amount: int, currency: str) -> str:
-    return f"{amount} {currency}"
+    return f"{_major(amount)} {currency}"
 
 
 def match(
@@ -260,8 +267,8 @@ def _compare(provider: str, p: PaymentView, r: ProviderRecord) -> list[Finding]:
     if r.status == "captured" and r.refunded_amount != p.refunded_amount:
         add(
             REFUND_MISMATCH,
-            f"{p.refunded_amount} refunded",
-            f"{r.refunded_amount} refunded",
+            f"{_money(p.refunded_amount, p.currency)} refunded",
+            f"{_money(r.refunded_amount, r.currency)} refunded",
             f"{provider} and we disagree on how much was refunded",
         )
     return out
@@ -277,8 +284,8 @@ def _check_ledger(provider: str, p: PaymentView) -> list[Finding]:
                 provider,
                 p.id,
                 p.provider_ref,
-                f"{want_captured} captured in the ledger",
-                f"{p.ledger_captured} captured in the ledger",
+                f"{_money(want_captured, p.currency)} captured in the ledger",
+                f"{_money(p.ledger_captured, p.currency)} captured in the ledger",
                 f"payment is {p.status} but the ledger disagrees on what was captured",
                 p.created_at,
                 "captured",
@@ -291,8 +298,8 @@ def _check_ledger(provider: str, p: PaymentView) -> list[Finding]:
                 provider,
                 p.id,
                 p.provider_ref,
-                f"{p.refunded_amount} refunded in the ledger",
-                f"{p.ledger_refunded} refunded in the ledger",
+                f"{_money(p.refunded_amount, p.currency)} refunded in the ledger",
+                f"{_money(p.ledger_refunded, p.currency)} refunded in the ledger",
                 "payment and ledger disagree on what was refunded",
                 p.created_at,
                 "refunded",
