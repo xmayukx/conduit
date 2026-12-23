@@ -1,7 +1,19 @@
+from datetime import UTC, datetime
+
 import httpx
 
-from conduit.providers._http import send
-from conduit.providers.base import PaymentProvider, ProviderResult
+from conduit.providers._http import fetch, send
+from conduit.providers.base import (
+    PaymentProvider,
+    ProviderRecord,
+    ProviderResult,
+    ReportUnavailable,
+)
+
+# Razorpay payment status -> the common words. A refunded payment was captured first.
+RECORD_STATUS = {"authorized": "authorized", "captured": "captured", "refunded": "captured"}
+PAGE_SIZE = 100
+MAX_PAGES = 100
 
 
 class RazorpayProvider(PaymentProvider):
@@ -78,3 +90,41 @@ class RazorpayProvider(PaymentProvider):
         if failure:
             return failure
         return ProviderResult(True, reference=reference)
+
+    async def report(self, *, since, until):
+        records: list[ProviderRecord] = []
+        for page in range(MAX_PAGES):
+            body, failure = await fetch(
+                self._client,
+                "/v1/payments",
+                {
+                    "from": int(since.timestamp()),
+                    "to": int(until.timestamp()),
+                    "count": PAGE_SIZE,
+                    "skip": page * PAGE_SIZE,
+                },
+            )
+            if failure:
+                raise ReportUnavailable(
+                    failure.error_code or "report_failed", failure.error_message or ""
+                )
+            items = body.get("items", [])
+            records.extend(_razorpay_record(item) for item in items)
+            if len(items) < PAGE_SIZE:
+                return records
+        raise ReportUnavailable("too_many_records", f"more than {MAX_PAGES * PAGE_SIZE}")
+
+
+def _razorpay_record(payment: dict) -> ProviderRecord:
+    notes = payment.get("notes")  # Razorpay sends [] instead of {} when there are none
+    status = RECORD_STATUS.get(payment["status"], "incomplete")
+    return ProviderRecord(
+        reference=payment["id"],
+        amount=payment["amount"],
+        currency=payment["currency"].upper(),
+        status=status,
+        refunded_amount=payment.get("amount_refunded") or 0,
+        payment_id=notes.get("payment_id") if isinstance(notes, dict) else None,
+        aliases=(payment["order_id"],) if payment.get("order_id") else (),
+        created_at=datetime.fromtimestamp(payment["created_at"], UTC),
+    )

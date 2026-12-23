@@ -16,6 +16,7 @@ from conduit.idempotency import IdempotencyService
 from conduit.outbox import OutboxPublisher
 from conduit.providers.base import PaymentProvider
 from conduit.providers.mock import MockProvider
+from conduit.providers.mock_store import RedisMockStore
 from conduit.providers.razorpay import RazorpayProvider
 from conduit.providers.stripe import StripeProvider
 from conduit.routing import Router, parse_rules
@@ -49,7 +50,9 @@ def create_app(
         engine = make_engine(settings.database_url)
         sessionmaker = make_sessionmaker(engine)
     redis = redis or Redis.from_url(settings.redis_url, decode_responses=True)
-    provider = provider or MockProvider(settings.mock_latency_ms, settings.mock_failure_rate)
+    provider = provider or MockProvider(
+        settings.mock_latency_ms, settings.mock_failure_rate, store=RedisMockStore(redis)
+    )
     registry: dict[str, PaymentProvider] = {provider.name: provider}
     if settings.stripe_secret_key:
         registry["stripe"] = StripeProvider(settings.stripe_secret_key)

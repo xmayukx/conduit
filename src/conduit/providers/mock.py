@@ -1,8 +1,11 @@
 import asyncio
+import dataclasses
 import random
 import secrets
+from datetime import UTC, datetime
 
-from conduit.providers.base import PaymentProvider, ProviderResult
+from conduit.providers.base import PaymentProvider, ProviderRecord, ProviderResult
+from conduit.providers.mock_store import MemoryMockStore
 
 
 class MockProvider(PaymentProvider):
@@ -11,7 +14,14 @@ class MockProvider(PaymentProvider):
     name = "mock"
     currencies = frozenset({"USD", "INR"})
 
-    def __init__(self, latency_ms: int = 0, failure_rate: float = 0.0, seed: int | None = None):
+    def __init__(
+        self,
+        latency_ms: int = 0,
+        failure_rate: float = 0.0,
+        seed: int | None = None,
+        store=None,
+    ):
+        self.store = store or MemoryMockStore()
         self.latency_ms = latency_ms
         self.failure_rate = failure_rate
         self.down = False
@@ -31,13 +41,48 @@ class MockProvider(PaymentProvider):
         return ProviderResult(True, reference="mock_" + secrets.token_hex(6))
 
     async def authorize(self, *, payment_id, amount, currency, idempotency_key):
-        return await self._run("authorize", payment_id)
+        result = await self._run("authorize", payment_id)
+        if result.ok:
+            await self.store.put(
+                ProviderRecord(
+                    reference=result.reference,
+                    amount=amount,
+                    currency=currency,
+                    status="authorized",
+                    payment_id=payment_id,
+                    created_at=datetime.now(UTC),
+                )
+            )
+        return result
 
     async def capture(self, *, payment_id, reference, amount, currency, idempotency_key):
-        return await self._run("capture", payment_id)
+        result = await self._run("capture", payment_id)
+        if result.ok:
+            await self._update(reference, status="captured")
+        return result
 
     async def cancel(self, *, payment_id, reference, idempotency_key):
-        return await self._run("cancel", payment_id)
+        result = await self._run("cancel", payment_id)
+        if result.ok:
+            await self._update(reference, status="canceled")
+        return result
 
     async def refund(self, *, payment_id, reference, amount, idempotency_key):
-        return await self._run("refund", payment_id)
+        result = await self._run("refund", payment_id)
+        if result.ok:
+            record = await self.store.get(reference)
+            if record:
+                await self._update(reference, refunded_amount=record.refunded_amount + amount)
+        return result
+
+    async def _update(self, reference: str, **changes) -> None:
+        record = await self.store.get(reference)
+        if record:
+            await self.store.put(dataclasses.replace(record, **changes))
+
+    async def report(self, *, since, until):
+        return [
+            r
+            for r in await self.store.all()
+            if r.created_at is None or since <= r.created_at <= until
+        ]

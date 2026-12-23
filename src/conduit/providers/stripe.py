@@ -1,10 +1,23 @@
+from datetime import UTC, datetime
+
 import httpx
 
-from conduit.providers._http import send
-from conduit.providers.base import PaymentProvider, ProviderResult
+from conduit.providers._http import fetch, send
+from conduit.providers.base import (
+    PaymentProvider,
+    ProviderRecord,
+    ProviderResult,
+    ReportUnavailable,
+)
 
 # Stripe's published test payment method: always succeeds in test mode.
 TEST_PAYMENT_METHOD = "pm_card_visa"
+
+
+# Stripe PaymentIntent status -> the common words. Anything not listed holds no money.
+RECORD_STATUS = {"requires_capture": "authorized", "succeeded": "captured", "canceled": "canceled"}
+PAGE_SIZE = 100
+MAX_PAGES = 100  # 10,000 payments a run. More than that must fail loudly, not be cut short.
 
 
 class StripeProvider(PaymentProvider):
@@ -91,3 +104,38 @@ class StripeProvider(PaymentProvider):
             {"succeeded", "pending"},
         )
         return result
+
+    async def report(self, *, since, until):
+        records: list[ProviderRecord] = []
+        params = {
+            "created[gte]": int(since.timestamp()),
+            "created[lte]": int(until.timestamp()),
+            "limit": PAGE_SIZE,
+            "expand[]": "data.latest_charge",  # the charge carries the refunded amount
+        }
+        for _ in range(MAX_PAGES):
+            body, failure = await fetch(self._client, "/v1/payment_intents", params)
+            if failure:
+                raise ReportUnavailable(
+                    failure.error_code or "report_failed", failure.error_message or ""
+                )
+            items = body.get("data", [])
+            records.extend(_stripe_record(item) for item in items)
+            if not body.get("has_more") or not items:
+                return records
+            params["starting_after"] = items[-1]["id"]
+        raise ReportUnavailable("too_many_records", f"more than {MAX_PAGES * PAGE_SIZE}")
+
+
+def _stripe_record(pi: dict) -> ProviderRecord:
+    charge = pi.get("latest_charge")
+    refunded = charge.get("amount_refunded", 0) if isinstance(charge, dict) else 0
+    return ProviderRecord(
+        reference=pi["id"],
+        amount=pi["amount"],
+        currency=pi["currency"].upper(),
+        status=RECORD_STATUS.get(pi["status"], "incomplete"),
+        refunded_amount=refunded,
+        payment_id=(pi.get("metadata") or {}).get("payment_id"),
+        created_at=datetime.fromtimestamp(pi["created"], UTC),
+    )
