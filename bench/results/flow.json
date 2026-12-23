@@ -1,0 +1,52 @@
+{
+  "environment": {
+    "date_utc": "2026-12-23 09:14",
+    "git_commit": "ed059df",
+    "machine": "Apple M3, Darwin arm64",
+    "docker_cpus": 8,
+    "docker_memory_gb": 7.7,
+    "api_workers": 1,
+    "provider": "fake Stripe, 25 ms per call, behind Toxiproxy (not the real internet)",
+    "note": "Load generator, API, Postgres (in memory), Redis and the fake provider all share one computer."
+  },
+  "load": {
+    "flows_per_second": 50,
+    "seconds": 60,
+    "steps_per_flow": 4,
+    "requests": 12004,
+    "wrong_or_failed": 0,
+    "avg_ms": 38.7,
+    "p50_ms": 31.2,
+    "p90_ms": 82.2,
+    "p95_ms": 115.2,
+    "p99_ms": 210.5,
+    "max_ms": 385.6
+  },
+  "books": {
+    "payments": 3202,
+    "ledger_transactions": 6002,
+    "unbalanced_transactions": 0,
+    "currencies_where_debits_differ_from_credits": 0,
+    "captured_payments_without_a_capture_entry": 0,
+    "payments_whose_refund_total_differs_from_the_ledger": 0
+  },
+  "provider_vs_conduit": {
+    "provider_says": {
+      "payment_intents_created": 3202,
+      "captured": 3001,
+      "refunds": 3001,
+      "canceled": 0
+    },
+    "conduit_says": {
+      "created": 3202,
+      "captured": 3001,
+      "refunds": 3001
+    },
+    "match": true
+  },
+  "outbox": {
+    "messages_saved": 9204,
+    "still_unsent": 0,
+    "in_redis_stream": 9204
+  }
+}

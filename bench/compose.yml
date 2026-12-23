@@ -1,0 +1,69 @@
+# A separate copy of Conduit for load tests. It has its own database, Redis and ports, and does
+# not read the repository's .env, so it can never touch a real key or your development data.
+#
+#   docker compose -f bench/compose.yml up -d --build
+name: conduit-bench
+
+services:
+  db:
+    image: postgres:16
+    environment: {POSTGRES_USER: conduit, POSTGRES_PASSWORD: conduit, POSTGRES_DB: conduit}
+    # Memory only: the benchmark is about Conduit, not about this computer's disk.
+    tmpfs: ["/var/lib/postgresql/data"]
+    command: ["postgres", "-c", "max_connections=300", "-c", "fsync=on"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U conduit"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  redis:
+    image: redis:7
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  fake-stripe:
+    build: ..
+    command: ["uvicorn", "--app-dir", "/srv", "fake_stripe:app", "--host", "0.0.0.0", "--port", "9000"]
+    environment: {FAKE_LATENCY_MS: "${FAKE_LATENCY_MS:-25}"}
+    volumes: ["./fake_stripe.py:/srv/fake_stripe.py:ro"]
+    ports: ["127.0.0.1:9100:9000"]
+
+  toxiproxy:
+    image: ghcr.io/shopify/toxiproxy:2.12.0
+    ports: ["127.0.0.1:8474:8474"]
+    depends_on: [fake-stripe]
+
+  api:
+    build: ..
+    environment:
+      DATABASE_URL: postgresql+asyncpg://conduit:conduit@db:5432/conduit
+      REDIS_URL: redis://redis:6379/0
+      STRIPE_SECRET_KEY: sk_test_benchmark_only
+      STRIPE_BASE_URL: http://toxiproxy:22000
+      ROUTING_RULES: '{"USD": ["stripe", "mock"], "INR": ["stripe", "mock"]}'
+      WEB_CONCURRENCY: "${WEB_CONCURRENCY:-1}"
+      EXPIRY_ENABLED: "false"
+      FEE_BASIS_POINTS: "200"
+    ports: ["127.0.0.1:8100:8000"]
+    depends_on:
+      db: {condition: service_healthy}
+      redis: {condition: service_healthy}
+      toxiproxy: {condition: service_started}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/readyz')"]
+      interval: 2s
+      timeout: 3s
+      retries: 40
+
+  k6:
+    image: grafana/k6:1.2.1
+    profiles: ["tools"]
+    entrypoint: ["k6"]
+    environment: {BASE_URL: "http://api:8000"}
+    volumes: ["./k6:/scripts:ro", "./results:/results"]
+    depends_on:
+      api: {condition: service_healthy}

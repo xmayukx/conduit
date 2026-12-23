@@ -50,3 +50,7 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# Benchmark scripts hold long SQL and tables; readability beats line length there.
+"bench/*" = ["E501"]

@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     # Sandbox keys only. The adapters refuse anything that is not a test key.
     stripe_secret_key: str = ""
     stripe_webhook_secret: str = ""
+    # Only for the benchmark rig, which points this at a fake Stripe behind Toxiproxy.
+    stripe_base_url: str = "https://api.stripe.com"
     razorpay_key_id: str = ""
     razorpay_key_secret: str = ""
     razorpay_webhook_secret: str = ""

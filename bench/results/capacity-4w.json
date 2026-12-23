@@ -1,0 +1,112 @@
+{
+  "environment": {
+    "date_utc": "2026-12-23 09:13",
+    "git_commit": "ed059df",
+    "machine": "Apple M3, Darwin arm64",
+    "docker_cpus": 8,
+    "docker_memory_gb": 7.7,
+    "api_workers": 4,
+    "provider": "fake Stripe, 25 ms per call, behind Toxiproxy (not the real internet)",
+    "note": "Load generator, API, Postgres (in memory), Redis and the fake provider all share one computer."
+  },
+  "levels": [
+    {
+      "target_per_second": 50,
+      "achieved_per_second": 50.0,
+      "requests": 1501,
+      "dropped_by_k6": 0,
+      "wrong_or_failed": 0,
+      "avg_ms": 32.3,
+      "p50_ms": 32.2,
+      "p90_ms": 33.7,
+      "p95_ms": 34.1,
+      "p99_ms": 36.4,
+      "max_ms": 67.6,
+      "api_cpu_avg_pct": 26.0,
+      "api_cpu_max_pct": 32.0
+    },
+    {
+      "target_per_second": 100,
+      "achieved_per_second": 99.9,
+      "requests": 3001,
+      "dropped_by_k6": 0,
+      "wrong_or_failed": 0,
+      "avg_ms": 33.1,
+      "p50_ms": 31.9,
+      "p90_ms": 33.5,
+      "p95_ms": 34.9,
+      "p99_ms": 77.6,
+      "max_ms": 179.4,
+      "api_cpu_avg_pct": 48.0,
+      "api_cpu_max_pct": 60.0
+    },
+    {
+      "target_per_second": 200,
+      "achieved_per_second": 199.8,
+      "requests": 6001,
+      "dropped_by_k6": 0,
+      "wrong_or_failed": 0,
+      "avg_ms": 31.6,
+      "p50_ms": 30.8,
+      "p90_ms": 33.2,
+      "p95_ms": 35.0,
+      "p99_ms": 53.3,
+      "max_ms": 77.8,
+      "api_cpu_avg_pct": 77.0,
+      "api_cpu_max_pct": 89.0
+    },
+    {
+      "target_per_second": 300,
+      "achieved_per_second": 297.6,
+      "requests": 9000,
+      "dropped_by_k6": 0,
+      "wrong_or_failed": 0,
+      "avg_ms": 43.4,
+      "p50_ms": 32.6,
+      "p90_ms": 49.3,
+      "p95_ms": 86.8,
+      "p99_ms": 267.3,
+      "max_ms": 502.7,
+      "api_cpu_avg_pct": 136.0,
+      "api_cpu_max_pct": 242.0
+    },
+    {
+      "target_per_second": 400,
+      "achieved_per_second": 356.1,
+      "requests": 10696,
+      "dropped_by_k6": 1305,
+      "wrong_or_failed": 0,
+      "avg_ms": 548.2,
+      "p50_ms": 272.7,
+      "p90_ms": 1669.5,
+      "p95_ms": 2127.7,
+      "p99_ms": 2719.0,
+      "max_ms": 3484.3,
+      "api_cpu_avg_pct": 334.0,
+      "api_cpu_max_pct": 495.0
+    },
+    {
+      "target_per_second": 600,
+      "achieved_per_second": 484.9,
+      "requests": 15378,
+      "dropped_by_k6": 2621,
+      "wrong_or_failed": 0,
+      "avg_ms": 1211.2,
+      "p50_ms": 940.1,
+      "p90_ms": 2372.5,
+      "p95_ms": 3963.5,
+      "p99_ms": 5237.9,
+      "max_ms": 7684.4,
+      "api_cpu_avg_pct": 379.0,
+      "api_cpu_max_pct": 567.0
+    }
+  ],
+  "books": {
+    "payments": 45777,
+    "ledger_transactions": 0,
+    "unbalanced_transactions": 0,
+    "currencies_where_debits_differ_from_credits": 0,
+    "captured_payments_without_a_capture_entry": 0,
+    "payments_whose_refund_total_differs_from_the_ledger": 0
+  }
+}

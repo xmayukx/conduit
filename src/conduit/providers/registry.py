@@ -18,7 +18,9 @@ def build_registry(
     )
     registry: dict[str, PaymentProvider] = {mock.name: mock}
     if settings.stripe_secret_key:
-        registry["stripe"] = StripeProvider(settings.stripe_secret_key)
+        registry["stripe"] = StripeProvider(
+            settings.stripe_secret_key, base_url=settings.stripe_base_url
+        )
     if settings.razorpay_key_id:
         registry["razorpay"] = RazorpayProvider(
             settings.razorpay_key_id, settings.razorpay_key_secret

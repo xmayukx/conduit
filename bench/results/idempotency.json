@@ -1,0 +1,19 @@
+{
+  "environment": {
+    "date_utc": "2026-12-23 09:15",
+    "git_commit": "ed059df",
+    "machine": "Apple M3, Darwin arm64",
+    "docker_cpus": 8,
+    "docker_memory_gb": 7.7,
+    "api_workers": 1,
+    "provider": "fake Stripe, 25 ms per call, behind Toxiproxy (not the real internet)",
+    "note": "Load generator, API, Postgres (in memory), Redis and the fake provider all share one computer."
+  },
+  "keys": 300,
+  "copies_per_key": 10,
+  "requests_sent": 3000,
+  "payments_in_database": 300,
+  "provider_calls_that_created_a_payment": 300,
+  "keys_that_returned_two_different_payments": 0,
+  "duplicates": 0
+}

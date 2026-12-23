@@ -347,3 +347,18 @@ async def test_a_provider_without_a_report_says_so():
     with pytest.raises(ReportUnavailable) as exc:
         await Bare().report(**WINDOW)
     assert exc.value.code == "report_not_supported"
+
+
+def test_the_stripe_address_can_be_changed_for_the_benchmark_rig_and_defaults_to_stripe():
+    from fakeredis import FakeAsyncRedis
+
+    from conduit.config import Settings
+    from conduit.providers.registry import build_registry
+
+    redis = FakeAsyncRedis(decode_responses=True)
+    default = build_registry(Settings(stripe_secret_key="sk_test_x"), redis)["stripe"]
+    assert str(default._client.base_url).startswith("https://api.stripe.com")
+    rig = build_registry(
+        Settings(stripe_secret_key="sk_test_x", stripe_base_url="http://toxiproxy:22000"), redis
+    )["stripe"]
+    assert str(rig._client.base_url).startswith("http://toxiproxy:22000")
