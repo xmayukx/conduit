@@ -19,6 +19,7 @@ from conduit.models import Payment, PaymentEvent
 from conduit.providers.base import PaymentProvider, ProviderResult
 from conduit.routing import Router
 from conduit.state_machine import Status, assert_transition
+from conduit.telemetry import FAILOVERS, STATUS_CHANGES, observe_provider_call, tracer
 
 log = logging.getLogger("conduit.routing")
 
@@ -73,6 +74,7 @@ class PaymentService:
         """
         assert_transition(payment.status, target)
         previous = payment.status
+        STATUS_CHANGES.labels(target.value).inc()
         self.session.add(
             PaymentEvent(
                 payment_id=payment.id,
@@ -192,11 +194,21 @@ class PaymentService:
                 idempotency_key=key,
             )
 
-        result = await call()
-        if not result.ok and result.soft and result.ambiguous:
-            # A timeout or 5xx may still have gone through. Asking again with the same key
-            # makes the provider answer with what really happened, so we never guess.
+        with tracer.start_as_current_span("provider.authorize") as span:
+            span.set_attribute("conduit.provider", impl.name)
+            span.set_attribute("conduit.payment_id", payment.id)
             result = await call()
+            if not result.ok and result.soft and result.ambiguous:
+                # A timeout or 5xx may still have gone through. Asking again with the same key
+                # makes the provider answer with what really happened, so we never guess.
+                span.add_event("retry_same_key", {"error_code": result.error_code or ""})
+                result = await call()
+            span.set_attribute("conduit.ok", result.ok)
+            if not result.ok:
+                span.set_attribute("conduit.error_code", result.error_code or "")
+        observe_provider_call(
+            impl.name, ok=result.ok, soft=result.soft, seconds=time.monotonic() - started
+        )
         await self._record(impl.name, permit, result, started)
         return result
 
@@ -256,6 +268,7 @@ class PaymentService:
             detail = "authorized by provider"
             if len(tried) > 1:
                 detail = f"authorized by {name} after {tried[0]} failed"
+                FAILOVERS.labels(tried[0], name).inc()
             await self.transition(payment, Status.AUTHORIZED, detail)
         else:
             detail = result.error_code

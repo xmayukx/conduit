@@ -23,6 +23,8 @@ from enum import StrEnum
 
 from redis.asyncio import Redis
 
+from conduit.telemetry import BREAKER_TRIPS
+
 BUCKET_SECONDS = 10
 
 
@@ -170,6 +172,7 @@ class CircuitBreaker:
             await self._open(provider, force=False)
 
     async def _open(self, provider: str, *, force: bool) -> None:
+        BREAKER_TRIPS.labels(provider).inc()
         await self.redis.set(self._k(provider, "tripped"), "1")
         # NX: two calls tripping at once must not stretch the cooldown. A failed probe
         # always restarts it.

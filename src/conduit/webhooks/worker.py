@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from conduit.config import Settings
 from conduit.models import DeadLetterEvent, WebhookEvent, utcnow
+from conduit.telemetry import WEBHOOKS
 from conduit.webhooks.events import apply_event
 
 log = logging.getLogger("conduit.webhooks")
@@ -82,6 +83,7 @@ class WebhookWorker:
                 row.attempts += 1
                 row.last_error = None
                 await session.commit()
+                WEBHOOKS.labels(row.provider, outcome).inc()
                 return 1
             except Exception as exc:
                 await session.rollback()
@@ -112,6 +114,7 @@ class WebhookWorker:
             else:
                 row.next_attempt_at = now + self.backoff(row.attempts)
             await session.commit()
+            WEBHOOKS.labels(row.provider, "dead" if row.status == "dead" else "retry").inc()
         return 1
 
     async def run_forever(self) -> None:

@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { connection } from "next/server";
+import { Suspense } from "react";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 
@@ -35,10 +37,31 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
                 {item.label}
               </Link>
             ))}
+            <Suspense fallback={null}>
+              <GrafanaLink />
+            </Suspense>
           </nav>
         </aside>
         <main className="min-w-0 flex-1 px-4 py-6 md:px-8">{children}</main>
       </body>
     </html>
+  );
+}
+
+// Read at request time: the layout is prerendered when the image is built, but Grafana's address
+// is only known when the container starts. Empty hides the link.
+async function GrafanaLink() {
+  await connection();
+  const url = process.env.GRAFANA_URL;
+  if (!url) return null;
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noreferrer"
+      className="rounded-lg px-3 py-2 text-sm text-zinc-300 hover:bg-zinc-800 hover:text-white focus-visible:outline-2 focus-visible:outline-teal-400"
+    >
+      Grafana ↗
+    </a>
   );
 }

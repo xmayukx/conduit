@@ -48,6 +48,9 @@ class Settings(BaseSettings):
 
     # A payment that waits for the customer (Razorpay) and is still unpaid after this long is
     # closed as canceled, once the provider confirms nothing was paid.
+    # Where to send traces (an OTLP/HTTP collector, e.g. http://jaeger:4318). Empty = no traces.
+    otel_exporter_otlp_endpoint: str = ""
+
     expiry_enabled: bool = True
     payment_expiry_minutes: int = Field(default=30, ge=1)
     expiry_poll_seconds: float = Field(default=60.0, gt=0)

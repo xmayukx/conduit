@@ -2,7 +2,8 @@ import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from redis.asyncio import Redis
 from sqlalchemy import text
 
@@ -19,6 +20,7 @@ from conduit.providers.base import PaymentProvider
 from conduit.providers.registry import build_registry
 from conduit.reconcile import Reconciler
 from conduit.routing import Router, parse_rules
+from conduit.telemetry import MetricsMiddleware, refresh_gauges, setup_tracing
 from conduit.webhooks.worker import WebhookWorker
 
 STATUS_FOR_ERROR: dict[type[Exception], int] = {
@@ -83,6 +85,8 @@ def create_app(
             asyncio.create_task(sweeper.run_forever()) if settings.expiry_enabled else None
         )
         yield
+        if tracing is not None:
+            tracing.shutdown()
         for t in (task, outbox_task, expiry_task):
             if t:
                 t.cancel()
@@ -94,6 +98,8 @@ def create_app(
             await engine.dispose()
 
     app = FastAPI(title="Conduit", version="0.1.0", lifespan=lifespan)
+    app.add_middleware(MetricsMiddleware)
+    tracing = setup_tracing(app, engine, settings.otel_exporter_otlp_endpoint)
     app.state.sessionmaker = sessionmaker
     app.state.redis = redis
     app.state.providers = registry
@@ -127,6 +133,13 @@ def create_app(
         except Exception as exc:  # report, don't crash
             return JSONResponse({"status": "unavailable", "detail": str(exc)}, status_code=503)
         return {"status": "ready"}
+
+    @app.get("/metrics", include_in_schema=False)
+    async def metrics():
+        # For Prometheus on a private network. It holds counts and timings only: no payment
+        # ids, amounts or keys.
+        await refresh_gauges(app)
+        return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
     app.include_router(payments.router)
     app.include_router(webhooks.router)
