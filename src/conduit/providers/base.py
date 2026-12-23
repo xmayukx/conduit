@@ -90,3 +90,11 @@ class PaymentProvider(ABC):
         would make real payments look as if they were missing.
         """
         raise ReportUnavailable("report_not_supported", f"{self.name} has no report")
+
+    async def payment_state(self, *, reference: str) -> str:
+        """For a payment still waiting on the customer: "unpaid", "paid" or "unknown".
+
+        "unknown" is the safe answer whenever the provider cannot say for sure. Only a
+        clear "unpaid" lets the expiry sweep close the payment.
+        """
+        return "unknown"

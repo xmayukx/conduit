@@ -11,6 +11,7 @@ from conduit.api import payments, webhooks
 from conduit.api import providers as provider_api
 from conduit.config import Settings, get_settings
 from conduit.db import make_engine, make_sessionmaker
+from conduit.expiry import ExpirySweeper
 from conduit.health import CircuitBreaker, HealthTracker
 from conduit.idempotency import IdempotencyService
 from conduit.outbox import OutboxPublisher
@@ -64,6 +65,7 @@ def create_app(
     wakeup = asyncio.Event()
     worker = WebhookWorker(sessionmaker, settings, wakeup)
     publisher = OutboxPublisher(sessionmaker, redis, settings)
+    sweeper = ExpirySweeper(sessionmaker, registry, settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -75,8 +77,11 @@ def create_app(
             if settings.outbox_publisher_enabled
             else None
         )
+        expiry_task = (
+            asyncio.create_task(sweeper.run_forever()) if settings.expiry_enabled else None
+        )
         yield
-        for t in (task, outbox_task):
+        for t in (task, outbox_task, expiry_task):
             if t:
                 t.cancel()
         for impl in registry.values():
@@ -96,6 +101,7 @@ def create_app(
     app.state.webhook_wakeup = wakeup
     app.state.webhook_worker = worker
     app.state.outbox_publisher = publisher
+    app.state.expiry_sweeper = sweeper
     app.state.idempotency = IdempotencyService(
         redis, sessionmaker, settings.idempotency_lock_ttl, settings.idempotency_wait_seconds
     )

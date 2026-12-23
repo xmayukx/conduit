@@ -114,6 +114,19 @@ class RazorpayProvider(PaymentProvider):
                 return records
         raise ReportUnavailable("too_many_records", f"more than {MAX_PAGES * PAGE_SIZE}")
 
+    async def payment_state(self, *, reference):
+        if not reference.startswith("order_"):
+            return "unknown"  # a payment id: the customer already paid something
+        body, failure = await fetch(self._client, f"/v1/orders/{reference}/payments", {})
+        if failure or not isinstance(body, dict):
+            return "unknown"
+        statuses = {item.get("status") for item in body.get("items", [])}
+        if statuses & {"authorized", "captured", "refunded"}:
+            return "paid"
+        if "created" in statuses:
+            return "unknown"  # an attempt is still open, for example a UPI request
+        return "unpaid"  # no attempts, or only failed ones
+
 
 def _razorpay_record(payment: dict) -> ProviderRecord:
     notes = payment.get("notes")  # Razorpay sends [] instead of {} when there are none
