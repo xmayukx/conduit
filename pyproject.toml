@@ -47,6 +47,8 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+# The illustration script is a drawing tool with long SVG strings, not application code.
+extend-exclude = ["docs/images/src"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

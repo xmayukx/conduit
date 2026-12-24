@@ -13,9 +13,9 @@ Payment orchestration engine: one API in front of several payment providers, wit
 
 **Stack:** Python 3.12, FastAPI, PostgreSQL, Redis, Next.js, Prometheus, Grafana, OpenTelemetry and Jaeger, k6 and Toxiproxy for load and fault tests. Over 400 automated tests run in CI.
 
-![How the pieces fit together, and the headline numbers from the benchmarks](docs/images/explainer-overview.jpg)
+![Overview: a shop calls Conduit, which has six parts and talks to Stripe, Razorpay and a mock provider](docs/images/overview.png)
 
-*The map of the whole system, from a plain-language explainer page written for this project. Solid arrows are requests Conduit makes. Dashed arrows are news coming back or checks that run on a timer.*
+*Your shop talks to Conduit. Conduit talks to the providers and keeps its own record of every payment. The dashed line is the mock provider, used for tests and as the last fallback.*
 
 ## What it looks like
 
@@ -102,6 +102,8 @@ How a webhook is handled:
 
 ## Routing and failover
 
+![The circuit breaker: closed, open and half-open](docs/images/circuit-breaker.png)
+
 `POST /payments` without a `provider` chooses one for you. Naming a provider pins the payment to it: no routing, no failover, and a 422 if it cannot take that currency.
 
 1. **Rules.** Each provider declares the currencies it has been tried with (Stripe `USD` and `INR`, Razorpay `INR`, mock both). Per currency, `ROUTING_RULES` gives the preferred order; the defaults are INR: razorpay, stripe, mock and USD: stripe, mock. Providers without keys, or that cannot take the currency, drop out. Override one currency with JSON, e.g. `ROUTING_RULES='{"USD": ["mock", "stripe"]}'`.
@@ -124,6 +126,8 @@ Tests never read `.env`: with routing, a test that did could send payments to th
 
 Every capture and refund is written to a double-entry ledger in the same database transaction as the status change. Authorize, cancel and failed payments write nothing, because no money moved.
 
+![A $347.00 capture: one debit equals two credits](docs/images/ledger.png)
+
 A capture of 12999 with the default 2% fee (`FEE_BASIS_POINTS=200`, rounded down; an illustrative number, not read from the providers):
 
 | Account | Debit | Credit |
@@ -144,6 +148,8 @@ The outbox saves one message per status change (`payment.authorized`, `payment.c
 Tests (`tests/test_ledger_*.py`): Hypothesis checks the posting rules with random amounts and fee rates, and a stateful test runs random histories (create, capture, cancel, refund, provider failures, replayed and out-of-order webhooks) and checks after every step that debits equal credits per currency, each payment's ledger matches its state, and the outbox has one message per change. Set `LEDGER_EXAMPLES` for more runs. The Postgres run (see Develop) also checks the append-only triggers.
 
 ## Reconciliation
+
+![Three safety nets: outbox, webhooks and reconciliation](docs/images/safety-nets.png)
 
 Once a day (and on start) a job asks each provider for its own list of payments and compares it with our payments and ledger. Run it by hand with `make reconcile`, or `python -m conduit.reconcile --provider stripe --hours 48`. Docker Compose runs it as the `reconciler` service.
 
@@ -230,7 +236,7 @@ A separate rig in [bench/](bench/README.md) (its own database, a fake Stripe tha
 
 **Everything runs on one laptop (Apple M3), against a pretend provider.** The numbers describe Conduit on that setup. They say nothing about real Stripe or Razorpay, or about any other machine.
 
-![Benchmark results: load rig and capacity chart](docs/images/explainer-benchmarks.jpg)
+![The benchmark rig, the capacity chart and the fault results](docs/images/benchmarks.png)
 
 | Question | Result |
 | --- | --- |
@@ -243,7 +249,7 @@ A separate rig in [bench/](bench/README.md) (its own database, a fake Stripe tha
 
 The first run of the fault tests found a real flaw. Conduit holds a database connection while it waits for the provider, and the pool has only 15. When a provider was slow or silent, all 15 connections were stuck waiting, and even plain reads queued for up to 30 seconds. A merely slow provider also never counted as failing, so it was never switched off.
 
-![The finding, and the results before and after the first fix](docs/images/explainer-bug-and-fix.jpg)
+![The 15-connection pool, and the results before and after the first fix](docs/images/the-bug.png)
 
 The first fix is in place: a 3-second deadline on every provider call (`PROVIDER_TIMEOUT_SECONDS`), and a call slower than 1 second counts as a bad call (`PROVIDER_SLOW_SECONDS`), so the router moves to the next provider.
 
@@ -268,6 +274,10 @@ cd dashboard && npm ci && npm run lint && npm run typecheck && npm test && npm r
 ```
 
 ## Design notes
+
+![The payment states, and the one move that is rejected](docs/images/payment-life.png)
+
+![Ten identical requests become one payment](docs/images/idempotency.png)
 
 - `state_machine.py` is the only place that decides legal status changes. A refund before capture is rejected before any provider call.
 - Idempotency has two layers: a Redis lock stops concurrent duplicates; a unique DB row written in the same transaction as the payment is the real guarantee. Business errors are not saved, so a retry with the same key can succeed.
