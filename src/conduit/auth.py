@@ -14,6 +14,8 @@ from fastapi import HTTPException, Request
 SCOPES = ("read", "write")
 NAME = re.compile(r"[a-z0-9-]{1,32}")
 MIN_KEY_LENGTH = 16
+# Visible ASCII only, so that every accepted key arrives in a header exactly as written.
+KEY = re.compile(rf"[!-~]{{{MIN_KEY_LENGTH},}}")
 
 
 @dataclass(frozen=True)
@@ -32,10 +34,10 @@ def parse_api_keys(raw: str) -> tuple[Caller, ...]:
         if len(parts) != 3:
             raise ValueError(f"API_KEYS entry {number} is not name:scope:key")
         name, scope, key = parts
-        if not NAME.fullmatch(name) or scope not in SCOPES or len(key) < MIN_KEY_LENGTH:
+        if not NAME.fullmatch(name) or scope not in SCOPES or not KEY.fullmatch(key):
             raise ValueError(
                 f"API_KEYS entry {number}: the name is a-z, 0-9 or -, the scope is read or "
-                f"write, and the key has at least {MIN_KEY_LENGTH} characters"
+                f"write, and the key is {MIN_KEY_LENGTH}+ visible ASCII characters without spaces"
             )
         callers.append(Caller(name, scope, key))
     if len({c.name for c in callers}) != len(callers) or len({c.key for c in callers}) != len(
@@ -46,18 +48,28 @@ def parse_api_keys(raw: str) -> tuple[Caller, ...]:
 
 
 async def authorize(request: Request) -> None:
+    """Any valid key. For routes that only read, or that also ask for the admin token."""
+    _identify(request)
+
+
+async def authorize_payments(request: Request) -> None:
+    """Payment routes: anything but a read needs a write key.
+
+    Attached to the router, not worked out from the URL, which a proxy prefix would change.
+    """
+    caller = _identify(request)
+    if caller and request.method not in ("GET", "HEAD") and caller.scope != "write":
+        raise HTTPException(403, "This API key may only read")
+
+
+def _identify(request: Request) -> Caller | None:
     callers: tuple[Caller, ...] = request.app.state.callers
     if not callers:
-        return
+        return None
     scheme, _, key = request.headers.get("Authorization", "").partition(" ")
     offered = key.strip().encode()
     caller = next((c for c in callers if hmac.compare_digest(offered, c.key.encode())), None)
     if scheme.lower() != "bearer" or caller is None:
         raise HTTPException(401, "Missing or wrong API key", {"WWW-Authenticate": "Bearer"})
-    # Everything outside /payments that changes state also needs the admin token.
-    changes_money = request.method not in ("GET", "HEAD") and request.url.path.startswith(
-        "/payments"
-    )
-    if changes_money and caller.scope != "write":
-        raise HTTPException(403, "This API key may only read")
     request.state.caller = caller.name
+    return caller

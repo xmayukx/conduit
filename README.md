@@ -48,7 +48,9 @@ Amounts are integer minor units (cents, paise). Supported currencies are `INR` a
 
 ## API keys
 
-Set `API_KEYS` to give each caller its own key: `guard:write:<key>,dashboard:read:<key>`. A `write` key can do everything; a `read` key can only look. Send it as `Authorization: Bearer <key>`. Idempotency keys are kept separate per caller. Webhooks, health checks and `/metrics` need no key. For `scripts/seed.py`, set `CONDUIT_API_KEY` to a write key.
+Set `API_KEYS` to give each caller its own key: `guard:write:<key>,dashboard:read:<key>`. A `write` key can do everything; a `read` key can only look, except that the admin actions are governed by `ADMIN_TOKEN`: any valid key plus that token may use them. Send it as `Authorization: Bearer <key>`. Idempotency keys are kept separate per caller. Webhooks, health checks and `/metrics` need no key, and the interactive `/docs` are switched off.
+
+Stop callers from retrying before you turn keys on or off, or rename a caller: a request repeated across that change is treated as a new one and can create a second payment. For `scripts/seed.py`, set `CONDUIT_API_KEY` to a write key.
 
 **With `API_KEYS` empty, anyone who can reach the API can move money.** That is only for a local demo.
 
