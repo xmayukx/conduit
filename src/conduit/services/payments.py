@@ -286,15 +286,28 @@ class PaymentService:
     async def capture(self, payment_id: str) -> Payment:
         payment = await self.get_locked(payment_id)
         assert_transition(payment.status, Status.CAPTURED)  # reject before any provider call
-        result = await self._provider(payment.provider).capture(
-            payment_id=payment.id,
-            reference=payment.provider_ref,
-            amount=payment.amount,
-            currency=payment.currency,
-            idempotency_key=f"{payment.id}:capture",
-        )
+        impl = self._provider(payment.provider)
+
+        async def call():
+            return await impl.capture(
+                payment_id=payment.id,
+                reference=payment.provider_ref,
+                amount=payment.amount,
+                currency=payment.currency,
+                idempotency_key=f"{payment.id}:capture",
+            )
+
+        result = await call()
+        if not result.ok and result.soft and result.ambiguous:
+            result = await call()  # same key: the provider answers with what really happened
         if result.ok:
             await self.transition(payment, Status.CAPTURED)
+        elif result.soft:
+            # The money may or may not have been taken. "failed" is final and could be wrong,
+            # so change nothing: the caller retries, or the provider's webhook settles it.
+            raise ProviderError(
+                f"Capture not confirmed ({result.error_code}); the payment is still authorized"
+            )
         else:
             await self.transition(payment, Status.FAILED, result.error_code)
         return payment
