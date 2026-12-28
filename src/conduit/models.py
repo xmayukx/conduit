@@ -27,6 +27,7 @@ def new_payment_id() -> str:
 
 class Payment(Base):
     __tablename__ = "payments"
+    __table_args__ = (UniqueConstraint("create_key", name="uq_payments_create_key"),)
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_payment_id)
     # Money is always integer minor units (cents, paise). Never floats.
@@ -37,6 +38,14 @@ class Payment(Base):
     description: Mapped[str | None] = mapped_column(String(255))
     provider: Mapped[str | None] = mapped_column(String(32))
     provider_ref: Mapped[str | None] = mapped_column(String(64))
+    # Set while a provider call is running, which happens outside any database transaction.
+    # It keeps a second operation (or a webhook) off the payment until the answer is saved.
+    in_flight: Mapped[str | None] = mapped_column(String(16))
+    in_flight_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # The idempotency key and request fingerprint that created the payment, so that a retry
+    # after a crash carries on with this payment instead of starting a second one.
+    create_key: Mapped[str | None] = mapped_column(String(255))
+    create_hash: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow

@@ -54,6 +54,10 @@ class Settings(BaseSettings):
     # A call that works but takes longer than this counts against the provider's health, so the
     # router moves to the next provider. 0 turns this off.
     provider_slow_seconds: float = Field(default=1.0, ge=0)
+    # How long a payment stays reserved for a running provider call. After this the call is
+    # taken to have died with its process, and a retry may carry on. Keep it well above the
+    # longest real call (a few attempts, each within the timeout above).
+    provider_operation_timeout_seconds: float = Field(default=60.0, ge=0)
 
     # Demo switch for the mock provider. Off unless both are set. Never on a public server.
     admin_enabled: bool = False

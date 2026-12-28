@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from conduit.errors import PaymentNotFound
+from conduit.errors import OperationInProgress, PaymentNotFound
 from conduit.models import Payment
 from conduit.services.payments import PaymentService
 from conduit.state_machine import Status, can_transition
@@ -87,6 +87,10 @@ async def apply_event(
         raise PaymentNotFound(f"no {provider} payment for {', '.join(parsed.refs)}")
 
     service = PaymentService(session, {}, "mock", fee_bps=fee_bps)
+    if service.busy(payment):
+        # Our own request is still waiting for this provider. Let it record the answer
+        # first; the worker brings this event back.
+        raise OperationInProgress(f"{payment.id} has a provider call running")
     detail = f"webhook {provider}: {event_type}"
 
     if parsed.new_ref and payment.provider_ref != parsed.new_ref:
