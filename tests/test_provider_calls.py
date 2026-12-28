@@ -20,21 +20,11 @@ class HookProvider(MockProvider):
         super().__init__()
         self.during = {}
         self.keys: list[str] = []
-        self.refund_keys: list[str] = []
-        self.lose_reply = False  # do the next refund, then fail before answering
 
     async def _run(self, op, payment_id):
         if hook := self.during.pop(op, None):
             await hook(payment_id)
         return await super()._run(op, payment_id)
-
-    async def refund(self, **kw):
-        self.refund_keys.append(kw["idempotency_key"])
-        result = await super().refund(**kw)
-        if self.lose_reply:
-            self.lose_reply = False
-            raise RuntimeError("reply lost")
-        return result
 
     async def authorize(self, **kw):
         self.keys.append(kw["idempotency_key"])
@@ -55,7 +45,7 @@ async def make(client, key="order-1"):
     return r.json()
 
 
-async def test_no_database_connection_is_held_during_any_provider_call(
+async def test_create_capture_and_cancel_hold_no_database_connection(
     client, provider, sessionmaker
 ):
     held, seen = [], {}
@@ -72,14 +62,11 @@ async def test_no_database_connection_is_held_during_any_provider_call(
     op = "capture"
     provider.during[op] = look
     await client.post(f"/payments/{first['id']}/capture")
-    op = "refund"
-    provider.during[op] = look
-    await client.post(f"/payments/{first['id']}/refund")
     second = await make(client, "order-2")
     op = "cancel"
     provider.during[op] = look
     await client.post(f"/payments/{second['id']}/cancel")
-    assert seen == {"authorize": 0, "capture": 0, "refund": 0, "cancel": 0}
+    assert seen == {"authorize": 0, "capture": 0, "cancel": 0}
 
 
 @pytest.mark.parametrize("second", ["capture", "cancel"])
@@ -95,19 +82,6 @@ async def test_a_second_operation_waits_its_turn(client, provider, second):
     assert r.json()["status"] == "captured"
     assert answers == [409]
     assert [op for op, _ in provider.calls] == ["authorize", "capture"]
-
-
-async def test_two_refunds_cannot_run_at_once(client, provider):
-    p = await make(client)
-    await client.post(f"/payments/{p['id']}/capture")
-    answers = []
-
-    async def interrupt(pid):
-        answers.append((await client.post(f"/payments/{pid}/refund")).status_code)
-
-    provider.during["refund"] = interrupt
-    r = await client.post(f"/payments/{p['id']}/refund")
-    assert (r.json()["refunded_amount"], answers) == (1000, [409])
 
 
 async def test_a_webhook_waits_for_the_running_call(client, provider, sessionmaker):
@@ -176,63 +150,6 @@ async def test_an_unknown_authorization_cannot_be_canceled(client, provider):
     assert (await client.post(f"/payments/{stuck['id']}/cancel")).status_code == 200
 
 
-async def lose_a_refund(client, provider, *, happened, headers=None):
-    """A 300 refund whose answer never comes. Returns (payment id, refund url)."""
-    p = await make(client)
-    url = f"/payments/{p['id']}/refund"
-    await client.post(f"/payments/{p['id']}/capture")
-
-    async def crash(_):
-        raise RuntimeError("process died")
-
-    provider.lose_reply = happened
-    if not happened:
-        provider.during["refund"] = crash
-    with pytest.raises(RuntimeError):
-        await client.post(url, json={"amount": 300}, headers=headers)
-    return p["id"], url
-
-
-def refunds_made(provider):
-    return sum(op == "refund" for op, _ in provider.calls)
-
-
-async def test_repeating_a_lost_refund_does_not_refund_twice(client, provider):
-    _, url = await lose_a_refund(client, provider, happened=True)
-    r = await client.post(url, json={"amount": 300})
-    assert r.json()["refunded_amount"] == 300
-    assert refunds_made(provider) == 1
-
-
-async def test_another_refund_after_a_lost_one_counts_both(client, provider):
-    pid, url = await lose_a_refund(client, provider, happened=True)
-    assert (await client.post(url, json={"amount": 500})).json()["refunded_amount"] == 800
-    ledger = (await client.get(f"/payments/{pid}/ledger")).json()
-    assert [t["kind"] for t in ledger["transactions"]] == ["capture", "refund", "refund"]
-
-
-async def test_the_same_amount_under_a_new_key_is_a_new_refund(client, provider):
-    _, url = await lose_a_refund(
-        client, provider, happened=True, headers={"Idempotency-Key": "first"}
-    )
-    r = await client.post(url, json={"amount": 300}, headers={"Idempotency-Key": "second"})
-    assert r.json()["refunded_amount"] == 600
-
-
-async def test_a_lost_refund_that_never_happened_is_made_on_retry(client, provider):
-    _, url = await lose_a_refund(client, provider, happened=False)
-    assert (await client.post(url, json={"amount": 300})).json()["refunded_amount"] == 300
-    assert len(set(provider.refund_keys)) == len(provider.refund_keys)
-
-
-async def test_no_refund_while_the_provider_cannot_be_asked(client, provider):
-    _, url = await lose_a_refund(client, provider, happened=True)
-    provider.down = True
-    assert (await client.post(url, json={"amount": 500})).status_code == 409
-    provider.down = False
-    assert (await client.post(url, json={"amount": 500})).json()["refunded_amount"] == 800
-
-
 async def test_an_overrunning_call_leaves_the_next_ones_mark_alone(sessionmaker):
     provider = HookProvider()
     seen = {}
@@ -280,16 +197,3 @@ async def test_a_waiting_webhook_does_not_use_up_its_attempts(sessionmaker):
     async with sessionmaker() as s:
         row = await s.get(WebhookEvent, row.id)
     assert (row.status, row.attempts) == ("pending", 0)
-
-
-async def test_repeating_a_lost_full_refund_without_an_amount_succeeds(client, provider):
-    p = await make(client)
-    url = f"/payments/{p['id']}/refund"
-    await client.post(f"/payments/{p['id']}/capture")
-    provider.lose_reply = True
-    headers = {"Idempotency-Key": "all"}
-    with pytest.raises(RuntimeError):
-        await client.post(url, headers=headers)
-    r = await client.post(url, headers=headers)
-    assert (r.status_code, r.json()["status"]) == (200, "refunded")
-    assert refunds_made(provider) == 1

@@ -228,14 +228,3 @@ async def test_a_refunded_razorpay_payment_counts_only_if_it_was_captured(captur
     body = {"id": "pay_1", "status": "refunded", "captured": captured}
     p = razorpay_with(lambda req: httpx.Response(200, json=body))
     assert await p.capture_state(reference="pay_1") == state
-
-
-async def test_providers_say_how_much_they_gave_back():
-    stripe = stripe_with(
-        lambda req: httpx.Response(200, json={"latest_charge": {"amount_refunded": 300}})
-    )
-    razorpay = razorpay_with(lambda req: httpx.Response(200, json={"amount_refunded": 300}))
-    assert await stripe.refunded_total(reference="pi_1") == 300
-    assert await razorpay.refunded_total(reference="pay_1") == 300
-    silent = stripe_with(lambda req: httpx.Response(500))
-    assert await silent.refunded_total(reference="pi_1") is None

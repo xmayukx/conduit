@@ -1,4 +1,3 @@
-import hashlib
 import logging
 import secrets
 import time
@@ -34,8 +33,10 @@ log = logging.getLogger("conduit.routing")
 class PaymentService:
     """All payment rules live here. The caller commits the final result.
 
-    Anything that calls a provider commits first and calls with no transaction open, so a slow
-    provider holds no database connection and no row lock. `in_flight` stands in for the lock.
+    Create, capture and cancel commit first and call the provider with no transaction open, so
+    a slow provider holds no database connection and no row lock. `in_flight` stands in for the
+    lock. Refunds still call inside the transaction, holding the row lock: moving them needs a
+    record of each refund, so that a lost reply can be matched to the right one.
     It reads "operation:...:owner". With `in_flight_at` set the call is running; with it empty
     the outcome is unknown and has to be settled with the provider before anything follows.
     """
@@ -488,98 +489,21 @@ class PaymentService:
         return payment
 
     async def refund(self, payment_id: str, amount: int | None = None) -> Payment:
-        payment = await self._claim(payment_id)
-        retry_of = ""
-        if (payment.in_flight or "").startswith("refund:"):
-            payment, done, retry_of = await self._settle_refund(payment, amount)
-            if done:
-                return payment  # this request is the refund that had no answer
-        before = payment.refunded_amount
-        remaining = payment.amount - before
+        payment = await self.get_locked(payment_id)
+        remaining = payment.amount - payment.refunded_amount
         amount = remaining if amount is None else amount
         target = Status.REFUNDED if amount == remaining else Status.PARTIALLY_REFUNDED
         assert_transition(payment.status, target)  # a refund before capture stops here
         if amount > remaining:
             raise InvalidAmount(f"Only {remaining} left to refund")
-        impl, reference = self._provider(payment.provider), payment.provider_ref
-        operation = f"refund:{before}:{amount}:{self._request_hash()}"
-        mark = await self._release_for_call(payment, operation)
-        key = f"{payment_id}:refund:{before}:{amount}"
-        if retry_of:
-            # The provider says the lost attempt did not happen. Its key may replay a stored
-            # error, so this attempt gets its own.
-            key = f"{key}:{retry_of}"
-
-        total = None
-        async with self._calling(payment_id, mark, keep=True):
-            result = await impl.refund(
-                payment_id=payment_id, reference=reference, amount=amount, idempotency_key=key
-            )
-            if not result.ok:
-                total = await impl.refunded_total(reference=reference)
-
-        payment, ours = await self._take_back(payment_id, mark)
-        if result.ok and not ours:
-            # Another request got in while we waited, so our own sums may be stale.
-            await self.session.commit()
-            total = await impl.refunded_total(reference=reference)
-            payment = await self.get_locked(payment_id)
-            await self._record_refunds(payment, max(total or 0, before + amount))
-        elif result.ok:
-            await self._record_refunds(payment, before + amount)
-        elif total is not None and total >= before + amount:
-            await self._record_refunds(payment, total)
-        else:
-            if ours and result.ambiguous:
-                payment.in_flight = mark  # it may still have happened: settle it next time
-            await self.session.commit()
-            outcome = "is not confirmed" if result.ambiguous else "was refused"
-            raise ProviderError(f"The refund {outcome}: {result.error_code}")
+        result = await self._provider(payment.provider).refund(
+            payment_id=payment.id,
+            reference=payment.provider_ref,
+            amount=amount,
+            idempotency_key=f"{payment.id}:refund:{payment.refunded_amount}:{amount}",
+        )
+        if not result.ok:
+            raise ProviderError(f"Provider refused the refund: {result.error_code}")
+        payment.refunded_amount += amount
+        await self.transition(payment, target, f"refunded {amount}", refund_amount=amount)
         return payment
-
-    def _request_hash(self) -> str:
-        key, _ = self.session.info.get("idempotency", (None, None))
-        return hashlib.sha256(key.encode()).hexdigest()[:8] if key else ""
-
-    async def _settle_refund(
-        self, payment: Payment, amount: int | None
-    ) -> tuple[Payment, bool, str]:
-        """Make the books match the provider before another refund.
-
-        Returns (payment, whether this request is the lost refund and it happened, the lost
-        attempt's owner token if it did not happen).
-        """
-        payment_id, reference = payment.id, payment.provider_ref
-        _, at, pending, request, owner = payment.in_flight.split(":")
-        impl = self._provider(payment.provider)
-        mark = await self._release_for_call(payment, f"refund:{at}:{pending}:{request}")
-        async with self._calling(payment_id, mark, keep=True):
-            total = await impl.refunded_total(reference=reference)
-        payment, _ = await self._take_back(payment_id, mark)
-        if total is None:
-            payment.in_flight = mark
-            await self.session.commit()
-            raise OperationInProgress(
-                "An earlier refund is unconfirmed and the provider cannot be asked yet"
-            )
-        await self._record_refunds(payment, total)
-        happened = total >= int(at) + int(pending)
-        # A request with a different Idempotency-Key is a new refund, even for the same amount.
-        mine = self._request_hash()
-        if mine:
-            same = mine == request and amount in (int(pending), None)
-        else:
-            same = amount == int(pending)
-        await self.session.commit()
-        payment = await self._claim(payment_id)
-        return payment, happened and same, "" if happened else owner
-
-    async def _record_refunds(self, payment: Payment, total: int) -> None:
-        """Bring the refunded amount up to `total`. Safe to repeat."""
-        delta = min(total, payment.amount) - payment.refunded_amount
-        if delta <= 0:
-            return
-        payment.refunded_amount += delta
-        full = payment.refunded_amount == payment.amount
-        target = Status.REFUNDED if full else Status.PARTIALLY_REFUNDED
-        await self.transition(payment, target, f"refunded {delta}", refund_amount=delta)
