@@ -91,6 +91,14 @@ class PaymentProvider(ABC):
         """
         raise ReportUnavailable("report_not_supported", f"{self.name} has no report")
 
+    async def capture_state(self, *, reference: str) -> str:
+        """Where the money is after a capture that did not clearly succeed.
+
+        "captured" it was taken, "held" it is still only authorized, "released" the provider
+        no longer holds it, "unknown" the provider cannot say.
+        """
+        return "unknown"
+
     async def payment_state(self, *, reference: str) -> str:
         """For a payment still waiting on the customer: "unpaid", "paid" or "unknown".
 
