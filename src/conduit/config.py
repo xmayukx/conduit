@@ -47,7 +47,8 @@ class Settings(BaseSettings):
     breaker_failure_ratio: float = Field(default=0.5, gt=0, le=1)
     breaker_cooldown_seconds: int = Field(default=30, ge=1)
 
-    # A slow or silent provider keeps the customer waiting. These two limits keep that short.
+    # A slow or silent provider keeps the customer waiting, and during a refund also holds one
+    # of the few database connections. These two limits keep that short.
     # The deadline is per network step (connect, send, read), not for the whole call.
     provider_timeout_seconds: float = Field(default=3.0, gt=0)
     # A call that works but takes longer than this counts against the provider's health, so the

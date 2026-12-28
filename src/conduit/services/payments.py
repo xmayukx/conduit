@@ -37,7 +37,7 @@ class PaymentService:
     a slow provider holds no database connection and no row lock. `in_flight` stands in for the
     lock. Refunds still call inside the transaction, holding the row lock: moving them needs a
     record of each refund, so that a lost reply can be matched to the right one.
-    It reads "operation:...:owner". With `in_flight_at` set the call is running; with it empty
+    `in_flight` reads "operation:token". With `in_flight_at` set the call is running; with it empty
     the outcome is unknown and has to be settled with the provider before anything follows.
     """
 
@@ -241,7 +241,8 @@ class PaymentService:
             return
         # A decline is a normal answer from a healthy provider. Only trouble counts against it.
         healthy = result.ok or not result.soft
-        # A call that worked but took too long still keeps the customer waiting, so a slow
+        # A call that worked but took too long still keeps the customer waiting (and during a
+        # refund holds a database connection), so a slow
         # provider is treated like a failing one: the router moves on.
         if self.slow_seconds and time.monotonic() - started > self.slow_seconds:
             healthy = False
@@ -323,6 +324,7 @@ class PaymentService:
         provider: str | None = None,
     ) -> Payment:
         payment, key, fingerprint = await self._resumable()
+        resumed = payment is not None
         if payment is not None:
             if payment.status != Status.CREATED.value or (
                 payment.provider_ref and not payment.in_flight
@@ -377,6 +379,17 @@ class PaymentService:
         if not ours and not result.ok:
             # A later attempt owns it now. Save nothing, so that its answer decides.
             raise OperationInProgress("A retry of this request has taken over")
+        if resumed and result.soft and not result.ok:
+            # The first attempt may hold the money, and this one learnt nothing about it.
+            if ours:
+                payment.in_flight = mark
+            await self.session.commit()
+            raise ProviderError(
+                f"The authorization is still unconfirmed ({result.error_code}); try again"
+            )
+        if not ours and (result.ok or not result.soft):
+            # A definite answer settles it, whoever asked last.
+            payment.in_flight, payment.in_flight_at = None, None
         if payment.status != Status.CREATED.value:
             await self.transition_note(payment, f"late answer from {tried[-1]} ignored")
             return payment
@@ -434,7 +447,9 @@ class PaymentService:
                 # worked is refused, and a request still running answers with a conflict.
                 state = await impl.capture_state(reference=reference)
 
-        payment, _ = await self._take_back(payment_id, mark)
+        payment, ours = await self._take_back(payment_id, mark)
+        if not ours and not result.ok and state != "captured":
+            raise OperationInProgress("Another operation on this payment has taken over")
         if payment.status != Status.AUTHORIZED.value:
             # Settled while we waited, by a webhook or a request that took over.
             if payment.status in (

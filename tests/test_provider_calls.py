@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import event, func, select
 
 from conduit.config import Settings
+from conduit.errors import OperationInProgress
 from conduit.models import Payment, WebhookEvent, utcnow
 from conduit.providers.mock import MockProvider
 from conduit.services.payments import PaymentService
@@ -197,3 +198,43 @@ async def test_a_waiting_webhook_does_not_use_up_its_attempts(sessionmaker):
     async with sessionmaker() as s:
         row = await s.get(WebhookEvent, row.id)
     assert (row.status, row.attempts) == ("pending", 0)
+
+
+async def test_a_retry_that_learns_nothing_does_not_fail_the_payment(client, provider):
+    async def crash(_):
+        raise RuntimeError("process died")
+
+    provider.during["authorize"] = crash
+    with pytest.raises(RuntimeError):
+        await make(client)
+    provider.down = True
+    headers = {"Idempotency-Key": "order-1"}
+    assert (await client.post("/payments", json=BODY, headers=headers)).status_code == 502
+    [p] = (await client.get("/payments")).json()["items"]
+    assert p["status"] == "created"
+    provider.down = False
+    assert (await make(client))["id"] == p["id"]
+
+
+async def test_an_overtaken_capture_that_failed_decides_nothing(sessionmaker):
+    provider = HookProvider()
+    async with sessionmaker() as s:
+        svc = PaymentService(s, {"mock": provider}, fee_bps=200, operation_timeout=0)
+        payment = await svc.create(amount=1000, currency="USD", description=None)
+        await s.commit()
+
+        async def cancel_takes_over(pid):
+            async with sessionmaker() as other:
+                row = await other.get(Payment, pid)
+                row.in_flight = "cancel:theirs"
+                await other.commit()
+            await provider._update(payment.provider_ref, status="canceled")
+            provider.failure_rate = 1.0
+
+        provider.during["capture"] = cancel_takes_over
+        with pytest.raises(OperationInProgress):
+            await svc.capture(payment.id)
+
+    async with sessionmaker() as s:
+        row = await s.get(Payment, payment.id)
+    assert (row.status, row.in_flight) == ("authorized", "cancel:theirs")
