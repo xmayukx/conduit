@@ -12,6 +12,9 @@ class Settings(BaseSettings):
 
     default_provider: str = "mock"
 
+    # "name:scope:key" entries, comma separated (see auth.py). Empty = no authentication.
+    api_keys: str = ""
+
     # Sandbox keys only. The adapters refuse anything that is not a test key.
     stripe_secret_key: str = ""
     stripe_webhook_secret: str = ""

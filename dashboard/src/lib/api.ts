@@ -3,6 +3,11 @@
 
 export const API_URL = process.env.API_URL ?? "http://localhost:8000";
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN ?? "";
+const API_KEY = process.env.CONDUIT_API_KEY ?? "";
+
+function auth(): Record<string, string> {
+  return API_KEY ? { Authorization: `Bearer ${API_KEY}` } : {};
+}
 
 export class ApiError extends Error {
   constructor(
@@ -51,7 +56,7 @@ async function readBody(response: Response): Promise<unknown> {
 export async function apiGet<T>(path: string, query?: Query): Promise<T> {
   let response: Response;
   try {
-    response = await fetch(url(path, query), { cache: "no-store" });
+    response = await fetch(url(path, query), { cache: "no-store", headers: auth() });
   } catch {
     throw new ApiError(0, `Cannot reach the Conduit API at ${API_URL}`);
   }
@@ -66,7 +71,7 @@ export async function apiPost<T>(
   path: string,
   options: { body?: unknown; admin?: boolean; idempotent?: boolean } = {},
 ): Promise<PostResult<T>> {
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const headers: Record<string, string> = { "Content-Type": "application/json", ...auth() };
   if (options.admin) headers["X-Admin-Token"] = ADMIN_TOKEN;
   if (options.idempotent) headers["Idempotency-Key"] = `dashboard-${crypto.randomUUID()}`;
   let response: Response;
@@ -82,7 +87,11 @@ export async function apiPost<T>(
   }
   const data = await readBody(response);
   if (!response.ok) {
-    const adminOff = options.admin && (response.status === 404 || response.status === 401);
+    const detail = describeError(response.status, data);
+    const adminOff =
+      options.admin &&
+      ((response.status === 404 && detail === "Not Found") ||
+        (response.status === 401 && detail === "Bad admin token"));
     return {
       ok: false,
       status: response.status,

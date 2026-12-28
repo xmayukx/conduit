@@ -92,12 +92,18 @@ describe("apiPost", () => {
 
   it("explains a refused admin token instead of showing a bare 404", async () => {
     const { apiPost } = await load();
-    for (const status of [404, 401]) {
-      vi.stubGlobal("fetch", reply(status, { detail: "Not Found" }));
+    for (const [status, detail] of [[404, "Not Found"], [401, "Bad admin token"]] as const) {
+      vi.stubGlobal("fetch", reply(status, { detail }));
       const result = await apiPost("/reconciliation/runs", { admin: true });
       expect(result).toMatchObject({ ok: false, status });
       expect((result as { message: string }).message).toContain("ADMIN_TOKEN");
     }
+    vi.stubGlobal("fetch", reply(401, { detail: "Missing or wrong API key" }));
+    const badKey = await apiPost("/reconciliation/runs", { admin: true });
+    expect((badKey as { message: string }).message).toBe("Missing or wrong API key");
+    vi.stubGlobal("fetch", reply(404, { detail: "No finding 7" }));
+    const gone = await apiPost("/reconciliation/findings/7/review", { admin: true });
+    expect((gone as { message: string }).message).toBe("No finding 7");
     vi.stubGlobal("fetch", reply(404, { detail: "No payment" }));
     const plain = await apiPost("/payments/x/capture");
     expect((plain as { message: string }).message).toBe("No payment");

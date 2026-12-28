@@ -60,6 +60,9 @@ class IdempotencyService:
             return JSONResponse(body, status_code=status)
 
         fp = fingerprint(request.method, request.url.path, await request.body())
+        if caller := getattr(request.state, "caller", None):
+            # Callers pick their own keys, so keep them apart. Hashed to fit the column.
+            key = f"{caller}:{hashlib.sha256(key.encode()).hexdigest()}"
         status, body, replayed = await self._run(key, fp, work)
         headers = {"Idempotent-Replayed": "true"} if replayed else None
         return JSONResponse(body, status_code=status, headers=headers)

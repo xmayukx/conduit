@@ -32,7 +32,9 @@ PLAN = [
 
 def main() -> None:
     random.seed()
-    with httpx.Client(base_url=API_URL, timeout=15) as api:
+    key = os.environ.get("CONDUIT_API_KEY")  # a write key, if the API asks for one
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    with httpx.Client(base_url=API_URL, timeout=15, headers=headers) as api:
 
         def call(method: str, path: str, **kw):
             r = api.request(method, path, **kw)

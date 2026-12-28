@@ -91,6 +91,7 @@ services:
     environment:
       API_URL: http://api:8000
       ADMIN_TOKEN: ${ADMIN_TOKEN:-}
+      CONDUIT_API_KEY: ${DASHBOARD_API_KEY:-}
       GRAFANA_URL: http://localhost:3001
     ports: ["3000:3000"]
     depends_on:
