@@ -16,6 +16,7 @@ from conduit.providers.mock import MockProvider
 # test could end up calling the real Stripe. Settings() in a test sees defaults only.
 Settings.model_config["env_file"] = None
 for _name in (
+    "API_KEYS",
     "STRIPE_SECRET_KEY",
     "STRIPE_WEBHOOK_SECRET",
     "RAZORPAY_KEY_ID",

@@ -1,7 +1,8 @@
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from redis.asyncio import Redis
@@ -10,6 +11,7 @@ from sqlalchemy import text
 from conduit import errors
 from conduit.api import dashboard, payments, webhooks
 from conduit.api import providers as provider_api
+from conduit.auth import authorize, parse_api_keys
 from conduit.config import Settings, get_settings
 from conduit.db import make_engine, make_sessionmaker
 from conduit.expiry import ExpirySweeper
@@ -45,6 +47,9 @@ def create_app(
     sessionmaker=None,
 ) -> FastAPI:
     settings = settings or get_settings()
+    callers = parse_api_keys(settings.api_keys)
+    if not callers:
+        logging.getLogger("conduit.auth").warning("API_KEYS is empty: the API is open to anyone")
 
     engine = None
     if sessionmaker is None:
@@ -106,6 +111,7 @@ def create_app(
     app.state.router = router
     app.state.default_provider = default_provider
     app.state.settings = settings
+    app.state.callers = callers
     app.state.webhook_wakeup = wakeup
     app.state.webhook_worker = worker
     app.state.outbox_publisher = publisher
@@ -141,10 +147,11 @@ def create_app(
         await refresh_gauges(app)
         return Response(generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
-    app.include_router(payments.router)
-    app.include_router(webhooks.router)
-    app.include_router(provider_api.router)
-    app.include_router(dashboard.router)
+    protected = [Depends(authorize)]
+    app.include_router(payments.router, dependencies=protected)
+    app.include_router(webhooks.router)  # providers sign these instead
+    app.include_router(provider_api.router, dependencies=protected)
+    app.include_router(dashboard.router, dependencies=protected)
     return app
 
 

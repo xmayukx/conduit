@@ -46,6 +46,12 @@ curl -X POST localhost:8000/payments \
 
 Amounts are integer minor units (cents, paise). Supported currencies are `INR` and `USD`; anything else gets a 422. There is no currency conversion: every payment stays in its own currency. Repeat the same call and you get the saved response with `Idempotent-Replayed: true`.
 
+## API keys
+
+Set `API_KEYS` to give each caller its own key: `guard:write:<key>,dashboard:read:<key>`. A `write` key can do everything; a `read` key can only look. Send it as `Authorization: Bearer <key>`. Idempotency keys are kept separate per caller. Webhooks, health checks and `/metrics` need no key. For `scripts/seed.py`, set `CONDUIT_API_KEY` to a write key.
+
+**With `API_KEYS` empty, anyone who can reach the API can move money.** That is only for a local demo.
+
 ## Endpoints
 
 - `POST /payments` (requires `Idempotency-Key`), `GET /payments/{id}` (with timeline)
