@@ -31,6 +31,7 @@ STATUS_FOR_ERROR: dict[type[Exception], int] = {
     errors.InvalidAmount: 422,
     errors.IdempotencyMismatch: 422,
     errors.IdempotencyInProgress: 409,
+    errors.OperationInProgress: 409,
     errors.ProviderError: 502,
     errors.UnknownProvider: 422,
     errors.UnsupportedCurrency: 422,

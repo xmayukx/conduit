@@ -24,6 +24,10 @@ class IdempotencyInProgress(ConduitError):
     """Another request with this key is still running."""
 
 
+class OperationInProgress(ConduitError):
+    """A provider call for this payment is still running. Try again shortly."""
+
+
 class ProviderError(ConduitError):
     """The provider refused or failed an operation we cannot retry elsewhere."""
 

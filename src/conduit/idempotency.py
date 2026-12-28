@@ -88,6 +88,7 @@ class IdempotencyService:
             if (saved := await self._lookup(key, fp)) is not None:  # finished while we queued
                 return (*saved, True)
             async with self.sessionmaker() as session:
+                session.info["idempotency"] = (key, fp)  # so a create can be resumed
                 status, body = await work(session)
                 session.add(
                     IdempotencyKey(

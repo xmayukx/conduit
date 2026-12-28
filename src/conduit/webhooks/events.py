@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from conduit.errors import PaymentNotFound
+from conduit.errors import OperationInProgress, PaymentNotFound
 from conduit.models import Payment
 from conduit.services.payments import PaymentService
 from conduit.state_machine import Status, can_transition
@@ -64,7 +64,13 @@ PARSERS = {"stripe": parse_stripe, "razorpay": parse_razorpay}
 
 
 async def apply_event(
-    session: AsyncSession, provider: str, event_type: str, event: dict, *, fee_bps: int
+    session: AsyncSession,
+    provider: str,
+    event_type: str,
+    event: dict,
+    *,
+    fee_bps: int,
+    operation_timeout: float = 60.0,
 ) -> tuple[str, str]:
     """Apply one provider event. Returns ("processed" | "ignored", note).
 
@@ -86,7 +92,13 @@ async def apply_event(
     if payment is None:
         raise PaymentNotFound(f"no {provider} payment for {', '.join(parsed.refs)}")
 
-    service = PaymentService(session, {}, "mock", fee_bps=fee_bps)
+    service = PaymentService(
+        session, {}, "mock", fee_bps=fee_bps, operation_timeout=operation_timeout
+    )
+    if service.busy(payment):
+        # Our own request is still waiting for this provider. Let it record the answer
+        # first; the worker brings this event back.
+        raise OperationInProgress(f"{payment.id} has a provider call running")
     detail = f"webhook {provider}: {event_type}"
 
     if parsed.new_ref and payment.provider_ref != parsed.new_ref:
