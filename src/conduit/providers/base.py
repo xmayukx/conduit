@@ -99,6 +99,10 @@ class PaymentProvider(ABC):
         """
         return "unknown"
 
+    async def refunded_total(self, *, reference: str) -> int | None:
+        """How much of this payment the provider has given back. None if it cannot say."""
+        return None
+
     async def payment_state(self, *, reference: str) -> str:
         """For a payment still waiting on the customer: "unpaid", "paid" or "unknown".
 

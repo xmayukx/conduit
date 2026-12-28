@@ -105,6 +105,13 @@ class StripeProvider(PaymentProvider):
             return "captured" if body.get("amount_received") == body.get("amount") else "unknown"
         return {"requires_capture": "held", "canceled": "released"}.get(status, "unknown")
 
+    async def refunded_total(self, *, reference):
+        body, failure = await fetch(
+            self._client, f"/v1/payment_intents/{reference}", {"expand[]": "latest_charge"}
+        )
+        charge = None if failure else body.get("latest_charge")
+        return charge.get("amount_refunded") if isinstance(charge, dict) else None
+
     async def cancel(self, *, payment_id, reference, idempotency_key):
         return await self._post(
             f"/v1/payment_intents/{reference}/cancel", {}, idempotency_key, {"canceled"}

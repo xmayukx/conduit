@@ -127,6 +127,12 @@ class RazorpayProvider(PaymentProvider):
             "failed": "released",
         }.get(body.get("status"), "unknown")
 
+    async def refunded_total(self, *, reference):
+        body, failure = await fetch(self._client, f"/v1/payments/{reference}", {})
+        if failure or not isinstance(body, dict) or "amount_refunded" not in body:
+            return None
+        return body["amount_refunded"] or 0
+
     async def payment_state(self, *, reference):
         if not reference.startswith("order_"):
             return "unknown"  # a payment id: the customer already paid something
