@@ -1,11 +1,16 @@
 """Provider calls run outside the database transaction."""
 
+from datetime import timedelta
+
 import pytest
 from sqlalchemy import event, func, select
 
-from conduit.models import Payment
+from conduit.config import Settings
+from conduit.models import Payment, WebhookEvent, utcnow
 from conduit.providers.mock import MockProvider
+from conduit.services.payments import PaymentService
 from conduit.webhooks.events import apply_event
+from conduit.webhooks.worker import WebhookWorker
 
 
 class HookProvider(MockProvider):
@@ -146,3 +151,82 @@ async def test_a_retry_with_a_different_request_is_refused(client, provider):
         headers={"Idempotency-Key": "order-1"},
     )
     assert r.status_code == 422
+
+
+async def test_an_unknown_authorization_cannot_be_canceled(client, provider):
+    async def crash(_):
+        raise RuntimeError("process died")
+
+    provider.during["authorize"] = crash
+    with pytest.raises(RuntimeError):
+        await make(client)
+    [stuck] = (await client.get("/payments")).json()["items"]
+    assert (await client.post(f"/payments/{stuck['id']}/cancel")).status_code == 409
+    await make(client)
+    assert (await client.post(f"/payments/{stuck['id']}/cancel")).status_code == 200
+
+
+async def test_after_an_unknown_refund_only_the_same_refund_may_follow(client, provider):
+    p = await make(client)
+    url = f"/payments/{p['id']}/refund"
+    await client.post(f"/payments/{p['id']}/capture")
+
+    async def crash(_):
+        raise RuntimeError("process died")
+
+    provider.during["refund"] = crash
+    with pytest.raises(RuntimeError):
+        await client.post(url, json={"amount": 300})
+    assert (await client.post(url, json={"amount": 500})).status_code == 409
+    assert (await client.post(url)).status_code == 409
+    assert (await client.post(url, json={"amount": 300})).json()["refunded_amount"] == 300
+    assert (await client.post(url, json={"amount": 500})).json()["refunded_amount"] == 800
+
+
+async def test_an_overrunning_call_leaves_the_next_ones_mark_alone(sessionmaker):
+    provider = HookProvider()
+    seen = {}
+
+    async with sessionmaker() as s:
+        svc = PaymentService(s, {"mock": provider}, fee_bps=200, operation_timeout=0)
+        payment = await svc.create(amount=1000, currency="USD", description=None)
+        await s.commit()
+
+        async def take_over(pid):
+            async with sessionmaker() as other:
+                row = await other.get(Payment, pid)
+                row.in_flight = "capture:theirs"
+                await other.commit()
+
+        provider.during["capture"] = take_over
+        await svc.capture(payment.id)
+        await s.commit()
+
+    async with sessionmaker() as s:
+        row = await s.get(Payment, payment.id)
+        seen = (row.status, row.in_flight)
+    assert seen == ("captured", "capture:theirs")
+
+
+async def test_a_waiting_webhook_does_not_use_up_its_attempts(sessionmaker):
+    settings = Settings(webhook_max_attempts=1, provider_operation_timeout_seconds=600)
+    async with sessionmaker() as s:
+        payment = Payment(
+            amount=1000,
+            currency="USD",
+            status="authorized",
+            provider="stripe",
+            provider_ref="pi_1",
+            in_flight="capture:abc",
+            in_flight_at=utcnow() - timedelta(seconds=120),
+        )
+        event = {"type": "payment_intent.succeeded", "data": {"object": {"id": "pi_1"}}}
+        row = WebhookEvent(
+            provider="stripe", event_id="evt_1", event_type=event["type"], payload=event
+        )
+        s.add_all([payment, row])
+        await s.commit()
+    await WebhookWorker(sessionmaker, settings).process_pending()
+    async with sessionmaker() as s:
+        row = await s.get(WebhookEvent, row.id)
+    assert (row.status, row.attempts) == ("pending", 0)
