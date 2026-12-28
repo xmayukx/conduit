@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from conduit.config import Settings
+from conduit.errors import OperationInProgress
 from conduit.models import DeadLetterEvent, WebhookEvent, utcnow
 from conduit.telemetry import WEBHOOKS
 from conduit.webhooks.events import apply_event
@@ -60,6 +61,7 @@ class WebhookWorker:
 
     async def _process_one(self, event_id: int, now: datetime) -> int:
         error: str | None = None
+        waiting = False  # our own provider call is running: not a failure
         async with self.sessionmaker() as session:
             # SKIP LOCKED: if another worker has this row, leave it to them.
             row = (
@@ -78,6 +80,7 @@ class WebhookWorker:
                     row.event_type,
                     row.payload,
                     fee_bps=self.settings.fee_basis_points,
+                    operation_timeout=self.settings.provider_operation_timeout_seconds,
                 )
                 row.status, row.note, row.processed_at = outcome, note[:255], now
                 row.attempts += 1
@@ -88,6 +91,7 @@ class WebhookWorker:
             except Exception as exc:
                 await session.rollback()
                 error = f"{type(exc).__name__}: {exc}"[:500]
+                waiting = isinstance(exc, OperationInProgress)
 
         async with self.sessionmaker() as session:
             row = (
@@ -95,7 +99,8 @@ class WebhookWorker:
                     select(WebhookEvent).where(WebhookEvent.id == event_id).with_for_update()
                 )
             ).scalar_one()
-            row.attempts += 1
+            if not waiting:  # the mark times out, so this cannot go on for ever
+                row.attempts += 1
             row.last_error = error
             if row.attempts >= self.settings.webhook_max_attempts:
                 row.status = "dead"
@@ -112,7 +117,7 @@ class WebhookWorker:
                     "webhook %s/%s moved to dead letter: %s", row.provider, row.event_id, error
                 )
             else:
-                row.next_attempt_at = now + self.backoff(row.attempts)
+                row.next_attempt_at = now + self.backoff(max(row.attempts, 1))
             await session.commit()
             WEBHOOKS.labels(row.provider, "dead" if row.status == "dead" else "retry").inc()
         return 1

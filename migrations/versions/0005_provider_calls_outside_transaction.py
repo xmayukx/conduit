@@ -14,7 +14,7 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.add_column("payments", sa.Column("in_flight", sa.String(length=16), nullable=True))
+    op.add_column("payments", sa.Column("in_flight", sa.String(length=64), nullable=True))
     op.add_column("payments", sa.Column("in_flight_at", sa.DateTime(timezone=True), nullable=True))
     op.add_column("payments", sa.Column("create_key", sa.String(length=255), nullable=True))
     op.add_column("payments", sa.Column("create_hash", sa.String(length=64), nullable=True))

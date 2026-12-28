@@ -1,4 +1,5 @@
 import logging
+import secrets
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, timedelta
@@ -32,8 +33,12 @@ log = logging.getLogger("conduit.routing")
 class PaymentService:
     """All payment rules live here. The caller commits the final result.
 
-    Anything that calls a provider commits first and calls with no transaction open, so a slow
-    provider holds no database connection and no row lock. `in_flight` stands in for the lock.
+    Create, capture and cancel commit first and call the provider with no transaction open, so
+    a slow provider holds no database connection and no row lock. `in_flight` stands in for the
+    lock. Refunds still call inside the transaction, holding the row lock: moving them needs a
+    record of each refund, so that a lost reply can be matched to the right one.
+    `in_flight` reads "operation:token". With `in_flight_at` set the call is running; with it empty
+    the outcome is unknown and has to be settled with the provider before anything follows.
     """
 
     def __init__(
@@ -89,27 +94,39 @@ class PaymentService:
     async def _claim(self, payment_id: str) -> Payment:
         payment = await self.get_locked(payment_id)
         if self.busy(payment):
-            raise OperationInProgress(f"A {payment.in_flight} of this payment is still running")
+            operation = payment.in_flight.split(":")[0]
+            raise OperationInProgress(f"A {operation} of this payment is still running")
         return payment
 
-    async def _release_for_call(self, payment: Payment, operation: str) -> None:
+    async def _release_for_call(self, payment: Payment, operation: str) -> str:
         """Save the mark and give the connection back before talking to a provider."""
-        payment.in_flight, payment.in_flight_at = operation, utcnow()
+        mark = f"{operation}:{secrets.token_hex(3)}"
+        payment.in_flight, payment.in_flight_at = mark, utcnow()
         await self.session.commit()
+        return mark
 
-    async def _take_back(self, payment_id: str) -> Payment:
+    async def _take_back(self, payment_id: str, mark: str) -> tuple[Payment, bool]:
+        """Lock the payment again. Clears the mark only if it is still ours: after a timeout
+        another request may have claimed the payment."""
         payment = await self.get_locked(payment_id)
-        payment.in_flight, payment.in_flight_at = None, None
-        return payment
+        ours = payment.in_flight == mark
+        if ours:
+            payment.in_flight, payment.in_flight_at = None, None
+        return payment, ours
 
     @asynccontextmanager
-    async def _calling(self, payment_id: str):
-        """Clears the mark if the call itself blows up, so a retry need not wait."""
+    async def _calling(self, payment_id: str, mark: str, *, keep: bool = False):
+        """If the call itself blows up, stop waiting for it. `keep` leaves the mark behind as
+        "outcome unknown", for calls where a different request must not follow."""
         try:
             yield
         except BaseException:
             await self.session.rollback()
-            await self._take_back(payment_id)
+            payment = await self.get_locked(payment_id)
+            if payment.in_flight == mark:
+                payment.in_flight_at = None
+                if not keep:
+                    payment.in_flight = None
             await self.session.commit()
             raise
 
@@ -224,8 +241,9 @@ class PaymentService:
             return
         # A decline is a normal answer from a healthy provider. Only trouble counts against it.
         healthy = result.ok or not result.soft
-        # A call that worked but took too long still holds a database connection the whole time,
-        # so a slow provider is treated like a failing one: the router moves on.
+        # A call that worked but took too long still keeps the customer waiting (and during a
+        # refund holds a database connection), so a slow
+        # provider is treated like a failing one: the router moves on.
         if self.slow_seconds and time.monotonic() - started > self.slow_seconds:
             healthy = False
         try:
@@ -306,6 +324,7 @@ class PaymentService:
         provider: str | None = None,
     ) -> Payment:
         payment, key, fingerprint = await self._resumable()
+        resumed = payment is not None
         if payment is not None:
             if payment.status != Status.CREATED.value or (
                 payment.provider_ref and not payment.in_flight
@@ -314,7 +333,8 @@ class PaymentService:
             if self.busy(payment):
                 raise OperationInProgress("This payment is still being created")
             # Only the provider already asked: it may be holding the money, and the same
-            # key makes it say so. Asking another one could hold it twice.
+            # key makes Stripe say so. Asking another one could hold it twice. (Razorpay
+            # takes no key: a repeat opens a second unpaid order.)
             chain, pinned = [payment.provider], True
         else:
             chain, pinned = await self._chain(currency, provider), provider is not None
@@ -340,12 +360,14 @@ class PaymentService:
                 )
             payment.provider = name
             payment_id = payment.id
-            await self._release_for_call(payment, "authorize")
-            async with self._calling(payment_id):
+            mark = await self._release_for_call(payment, "authorize")
+            async with self._calling(payment_id, mark, keep=True):
                 result = await self._authorize_once(impl, payment, permit)
             if result.ok or not result.soft:
                 break  # done, or a real "no" that another provider would not change
             if i + 1 < len(chain) and len(tried) < self.max_attempts:
+                if (await self.get_locked(payment_id)).in_flight != mark:
+                    raise OperationInProgress("A retry of this request has taken over")
                 await self.transition_note(
                     payment, f"{name} unavailable ({result.error_code}); trying the next provider"
                 )
@@ -353,7 +375,21 @@ class PaymentService:
         if result is None:
             raise ProviderUnavailable(f"Every provider for {currency} is temporarily switched off")
 
-        payment = await self._take_back(payment.id)
+        payment, ours = await self._take_back(payment.id, mark)
+        if not ours and not result.ok:
+            # A later attempt owns it now. Save nothing, so that its answer decides.
+            raise OperationInProgress("A retry of this request has taken over")
+        if resumed and result.soft and not result.ok:
+            # The first attempt may hold the money, and this one learnt nothing about it.
+            if ours:
+                payment.in_flight = mark
+            await self.session.commit()
+            raise ProviderError(
+                f"The authorization is still unconfirmed ({result.error_code}); try again"
+            )
+        if not ours and (result.ok or not result.soft):
+            # A definite answer settles it, whoever asked last.
+            payment.in_flight, payment.in_flight_at = None, None
         if payment.status != Status.CREATED.value:
             await self.transition_note(payment, f"late answer from {tried[-1]} ignored")
             return payment
@@ -390,7 +426,7 @@ class PaymentService:
         assert_transition(payment.status, Status.CAPTURED)  # reject before any provider call
         impl = self._provider(payment.provider)
         reference, amount, currency = payment.provider_ref, payment.amount, payment.currency
-        await self._release_for_call(payment, "capture")
+        mark = await self._release_for_call(payment, "capture")
 
         async def call():
             return await impl.capture(
@@ -402,7 +438,7 @@ class PaymentService:
             )
 
         state = None
-        async with self._calling(payment_id):
+        async with self._calling(payment_id, mark):
             result = await call()
             if not result.ok and result.soft and result.ambiguous:
                 result = await call()
@@ -411,7 +447,18 @@ class PaymentService:
                 # worked is refused, and a request still running answers with a conflict.
                 state = await impl.capture_state(reference=reference)
 
-        payment = await self._take_back(payment_id)
+        payment, ours = await self._take_back(payment_id, mark)
+        if not ours and not result.ok and state != "captured":
+            raise OperationInProgress("Another operation on this payment has taken over")
+        if payment.status != Status.AUTHORIZED.value:
+            # Settled while we waited, by a webhook or a request that took over.
+            if payment.status in (
+                Status.CAPTURED.value,
+                Status.PARTIALLY_REFUNDED.value,
+                Status.REFUNDED.value,
+            ):
+                return payment
+            assert_transition(payment.status, Status.CAPTURED)
         if result.ok:
             await self.transition(payment, Status.CAPTURED)
         elif state == "captured":
@@ -433,16 +480,23 @@ class PaymentService:
     async def cancel(self, payment_id: str) -> Payment:
         payment = await self._claim(payment_id)
         assert_transition(payment.status, Status.CANCELED)
+        if payment.status == Status.CREATED and (payment.in_flight or "").startswith("authorize:"):
+            # The provider may be holding the money, and "canceled" would hide that.
+            raise OperationInProgress(
+                "The authorization is unconfirmed; repeat the create with its Idempotency-Key"
+            )
         if payment.status == Status.AUTHORIZED:
             impl, reference = self._provider(payment.provider), payment.provider_ref
-            await self._release_for_call(payment, "cancel")
-            async with self._calling(payment_id):
+            mark = await self._release_for_call(payment, "cancel")
+            async with self._calling(payment_id, mark):
                 result = await impl.cancel(
                     payment_id=payment_id,
                     reference=reference,
                     idempotency_key=f"{payment_id}:cancel",
                 )
-            payment = await self._take_back(payment_id)
+            payment, _ = await self._take_back(payment_id, mark)
+            if payment.status == Status.CANCELED.value:
+                return payment
             if not result.ok:
                 await self.session.commit()
                 raise ProviderError(f"Provider could not cancel: {result.error_code}")
@@ -450,33 +504,21 @@ class PaymentService:
         return payment
 
     async def refund(self, payment_id: str, amount: int | None = None) -> Payment:
-        payment = await self._claim(payment_id)
-        before = payment.refunded_amount
-        remaining = payment.amount - before
+        payment = await self.get_locked(payment_id)
+        remaining = payment.amount - payment.refunded_amount
         amount = remaining if amount is None else amount
         target = Status.REFUNDED if amount == remaining else Status.PARTIALLY_REFUNDED
         assert_transition(payment.status, target)  # a refund before capture stops here
         if amount > remaining:
             raise InvalidAmount(f"Only {remaining} left to refund")
-        impl, reference = self._provider(payment.provider), payment.provider_ref
-        await self._release_for_call(payment, "refund")
-        async with self._calling(payment_id):
-            result = await impl.refund(
-                payment_id=payment_id,
-                reference=reference,
-                amount=amount,
-                idempotency_key=f"{payment_id}:refund:{before}:{amount}",
-            )
-        payment = await self._take_back(payment_id)
+        result = await self._provider(payment.provider).refund(
+            payment_id=payment.id,
+            reference=payment.provider_ref,
+            amount=amount,
+            idempotency_key=f"{payment.id}:refund:{payment.refunded_amount}:{amount}",
+        )
         if not result.ok:
-            await self.session.commit()
             raise ProviderError(f"Provider refused the refund: {result.error_code}")
-        # Normally nothing else touched it. If this call outlived its mark and the provider's
-        # webhook recorded the refund first, do not count it twice.
-        delta = before + amount - payment.refunded_amount
-        if delta > 0:
-            payment.refunded_amount += delta
-            full = payment.refunded_amount == payment.amount
-            target = Status.REFUNDED if full else Status.PARTIALLY_REFUNDED
-            await self.transition(payment, target, f"refunded {delta}", refund_amount=delta)
+        payment.refunded_amount += amount
+        await self.transition(payment, target, f"refunded {amount}", refund_amount=amount)
         return payment

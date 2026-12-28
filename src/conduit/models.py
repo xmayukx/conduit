@@ -40,7 +40,7 @@ class Payment(Base):
     provider_ref: Mapped[str | None] = mapped_column(String(64))
     # Set while a provider call is running, which happens outside any database transaction.
     # It keeps a second operation (or a webhook) off the payment until the answer is saved.
-    in_flight: Mapped[str | None] = mapped_column(String(16))
+    in_flight: Mapped[str | None] = mapped_column(String(64))
     in_flight_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The idempotency key and request fingerprint that created the payment, so that a retry
     # after a crash carries on with this payment instead of starting a second one.
