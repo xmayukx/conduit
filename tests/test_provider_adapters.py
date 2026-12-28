@@ -173,3 +173,44 @@ async def test_razorpay_bad_request_is_a_hard_failure():
         payment_id="p", reference="pay_rzp", amount=1, idempotency_key="k"
     )
     assert (r.ok, r.error_code, r.soft) == (False, "BAD_REQUEST_ERROR", False)
+
+
+@pytest.mark.parametrize(
+    ("status", "state"),
+    [
+        ("succeeded", "captured"),
+        ("requires_capture", "held"),
+        ("canceled", "released"),
+        ("processing", "unknown"),
+    ],
+)
+async def test_stripe_says_where_the_money_is(status, state):
+    p = stripe_with(lambda req: httpx.Response(200, json={"id": "pi_1", "status": status}))
+    assert await p.capture_state(reference="pi_1") == state
+
+
+@pytest.mark.parametrize(
+    ("status", "state"),
+    [("captured", "captured"), ("authorized", "held"), ("failed", "released")],
+)
+async def test_razorpay_says_where_the_money_is(status, state):
+    p = razorpay_with(lambda req: httpx.Response(200, json={"id": "pay_1", "status": status}))
+    assert await p.capture_state(reference="pay_1") == state
+
+
+async def test_a_provider_that_cannot_answer_is_unknown():
+    down = stripe_with(lambda req: httpx.Response(500))
+    assert await down.capture_state(reference="pi_1") == "unknown"
+
+
+async def test_stripe_capture_sends_no_idempotency_key():
+    seen = {}
+
+    def handler(request):
+        seen["key"] = request.headers.get("Idempotency-Key")
+        return httpx.Response(200, json={"id": "pi_1", "status": "succeeded"})
+
+    await stripe_with(handler).capture(
+        payment_id="p", reference="pi_1", amount=5, currency="usd", idempotency_key="a"
+    )
+    assert seen["key"] is None

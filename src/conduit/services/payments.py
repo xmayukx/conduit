@@ -299,17 +299,26 @@ class PaymentService:
 
         result = await call()
         if not result.ok and result.soft and result.ambiguous:
-            result = await call()  # same key: the provider answers with what really happened
+            result = await call()
         if result.ok:
             await self.transition(payment, Status.CAPTURED)
-        elif result.soft:
-            # The money may or may not have been taken. "failed" is final and could be wrong,
-            # so change nothing: the caller retries, or the provider's webhook settles it.
-            raise ProviderError(
-                f"Capture not confirmed ({result.error_code}); the payment is still authorized"
-            )
-        else:
+            return payment
+
+        # An error does not prove the money stayed put: a repeat of a capture that worked is
+        # refused, and a request still running answers with a conflict. Ask where it is.
+        state = await impl.capture_state(reference=payment.provider_ref)
+        if state == "captured":
+            await self.transition(payment, Status.CAPTURED, "capture confirmed by the provider")
+        elif state == "released":
             await self.transition(payment, Status.FAILED, result.error_code)
+        else:
+            # "failed" is final, so it needs the provider to say the hold is gone.
+            log.warning(
+                "capture of %s not confirmed: %s (money %s)", payment.id, result.error_code, state
+            )
+            raise ProviderError(
+                f"Capture did not go through ({result.error_code}); the payment is still authorized"
+            )
         return payment
 
     async def cancel(self, payment_id: str) -> Payment:

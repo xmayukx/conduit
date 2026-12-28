@@ -46,8 +46,11 @@ class StripeProvider(PaymentProvider):
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def _post(self, path: str, data: dict, key: str, expect: set[str], *, cleanup=False):
-        body, failure = await send(self._client, path, data=data, headers={"Idempotency-Key": key})
+    async def _post(
+        self, path: str, data: dict, key: str | None, expect: set[str], *, cleanup=False
+    ):
+        headers = {"Idempotency-Key": key} if key else {}
+        body, failure = await send(self._client, path, data=data, headers=headers)
         if failure:
             return failure
         if body.get("status") not in expect:
@@ -82,11 +85,21 @@ class StripeProvider(PaymentProvider):
         )
 
     async def capture(self, *, payment_id, reference, amount, currency, idempotency_key):
+        # No Idempotency-Key on purpose. Stripe replays a stored 500 for a key for a day, which
+        # would block every retry, and a PaymentIntent cannot be captured twice anyway.
         return await self._post(
             f"/v1/payment_intents/{reference}/capture",
             {"amount_to_capture": amount},
-            idempotency_key,
+            None,
             {"succeeded"},
+        )
+
+    async def capture_state(self, *, reference):
+        body, failure = await fetch(self._client, f"/v1/payment_intents/{reference}", {})
+        if failure:
+            return "unknown"
+        return {"succeeded": "captured", "requires_capture": "held", "canceled": "released"}.get(
+            body.get("status"), "unknown"
         )
 
     async def cancel(self, *, payment_id, reference, idempotency_key):

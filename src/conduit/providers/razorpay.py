@@ -114,6 +114,17 @@ class RazorpayProvider(PaymentProvider):
                 return records
         raise ReportUnavailable("too_many_records", f"more than {MAX_PAGES * PAGE_SIZE}")
 
+    async def capture_state(self, *, reference):
+        body, failure = await fetch(self._client, f"/v1/payments/{reference}", {})
+        if failure or not isinstance(body, dict):
+            return "unknown"
+        return {
+            "captured": "captured",
+            "refunded": "captured",  # it was taken, then given back
+            "authorized": "held",
+            "failed": "released",
+        }.get(body.get("status"), "unknown")
+
     async def payment_state(self, *, reference):
         if not reference.startswith("order_"):
             return "unknown"  # a payment id: the customer already paid something
