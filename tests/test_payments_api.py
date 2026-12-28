@@ -157,6 +157,7 @@ async def test_an_unconfirmed_capture_never_fails_the_payment(client, provider):
     headers = {"Idempotency-Key": "capture-1"}
     r = await client.post(f"/payments/{p['id']}/capture", headers=headers)
     assert r.status_code == 502
+    assert "not confirmed" in r.json()["detail"]
     assert (await client.get(f"/payments/{p['id']}")).json()["status"] == "authorized"
     assert (await client.get(f"/payments/{p['id']}/ledger")).json()["transactions"] == []
     # The same request again is not replayed from the failure: it really captures.

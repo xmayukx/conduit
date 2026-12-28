@@ -185,7 +185,8 @@ async def test_razorpay_bad_request_is_a_hard_failure():
     ],
 )
 async def test_stripe_says_where_the_money_is(status, state):
-    p = stripe_with(lambda req: httpx.Response(200, json={"id": "pi_1", "status": status}))
+    body = {"id": "pi_1", "status": status, "amount": 1000, "amount_received": 1000}
+    p = stripe_with(lambda req: httpx.Response(200, json=body))
     assert await p.capture_state(reference="pi_1") == state
 
 
@@ -214,3 +215,16 @@ async def test_stripe_capture_sends_no_idempotency_key():
         payment_id="p", reference="pi_1", amount=5, currency="usd", idempotency_key="a"
     )
     assert seen["key"] is None
+
+
+async def test_a_partial_stripe_capture_is_not_taken_for_the_full_amount():
+    body = {"id": "pi_1", "status": "succeeded", "amount": 1000, "amount_received": 500}
+    p = stripe_with(lambda req: httpx.Response(200, json=body))
+    assert await p.capture_state(reference="pi_1") == "unknown"
+
+
+@pytest.mark.parametrize(("captured", "state"), [(True, "captured"), (False, "released")])
+async def test_a_refunded_razorpay_payment_counts_only_if_it_was_captured(captured, state):
+    body = {"id": "pay_1", "status": "refunded", "captured": captured}
+    p = razorpay_with(lambda req: httpx.Response(200, json=body))
+    assert await p.capture_state(reference="pay_1") == state

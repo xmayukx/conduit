@@ -316,8 +316,9 @@ class PaymentService:
             log.warning(
                 "capture of %s not confirmed: %s (money %s)", payment.id, result.error_code, state
             )
+            outcome = "did not go through" if state == "held" else "is not confirmed, retry it"
             raise ProviderError(
-                f"Capture did not go through ({result.error_code}); the payment is still authorized"
+                f"Capture {outcome} ({result.error_code}); the payment is still authorized"
             )
         return payment
 

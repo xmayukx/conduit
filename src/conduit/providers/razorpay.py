@@ -118,9 +118,11 @@ class RazorpayProvider(PaymentProvider):
         body, failure = await fetch(self._client, f"/v1/payments/{reference}", {})
         if failure or not isinstance(body, dict):
             return "unknown"
+        if body.get("status") == "refunded":
+            # An uncaptured hold that lapses is also "refunded"; that money was never ours.
+            return "captured" if body.get("captured") else "released"
         return {
             "captured": "captured",
-            "refunded": "captured",  # it was taken, then given back
             "authorized": "held",
             "failed": "released",
         }.get(body.get("status"), "unknown")

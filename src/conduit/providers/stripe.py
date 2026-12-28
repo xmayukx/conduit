@@ -98,9 +98,12 @@ class StripeProvider(PaymentProvider):
         body, failure = await fetch(self._client, f"/v1/payment_intents/{reference}", {})
         if failure:
             return "unknown"
-        return {"succeeded": "captured", "requires_capture": "held", "canceled": "released"}.get(
-            body.get("status"), "unknown"
-        )
+        status = body.get("status")
+        if status == "succeeded":
+            # A partial capture (from Stripe's dashboard) must not be booked as the full amount.
+            # "unknown" leaves it for the webhook or a person to sort out.
+            return "captured" if body.get("amount_received") == body.get("amount") else "unknown"
+        return {"requires_capture": "held", "canceled": "released"}.get(status, "unknown")
 
     async def cancel(self, *, payment_id, reference, idempotency_key):
         return await self._post(
