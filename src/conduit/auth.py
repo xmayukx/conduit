@@ -14,7 +14,7 @@ from fastapi import HTTPException, Request
 SCOPES = ("read", "write")
 NAME = re.compile(r"[a-z0-9-]{1,32}")
 MIN_KEY_LENGTH = 16
-# Visible ASCII only: a space or an accent would be accepted here and never match a header.
+# Visible ASCII only, so that every accepted key arrives in a header exactly as written.
 KEY = re.compile(rf"[!-~]{{{MIN_KEY_LENGTH},}}")
 
 
@@ -37,7 +37,7 @@ def parse_api_keys(raw: str) -> tuple[Caller, ...]:
         if not NAME.fullmatch(name) or scope not in SCOPES or not KEY.fullmatch(key):
             raise ValueError(
                 f"API_KEYS entry {number}: the name is a-z, 0-9 or -, the scope is read or "
-                f"write, and the key has at least {MIN_KEY_LENGTH} characters and no spaces"
+                f"write, and the key has at least {MIN_KEY_LENGTH} characters, visible ASCII without spaces"
             )
         callers.append(Caller(name, scope, key))
     if len({c.name for c in callers}) != len(callers) or len({c.key for c in callers}) != len(

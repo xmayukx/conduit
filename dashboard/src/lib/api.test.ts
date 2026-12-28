@@ -101,6 +101,9 @@ describe("apiPost", () => {
     vi.stubGlobal("fetch", reply(401, { detail: "Missing or wrong API key" }));
     const badKey = await apiPost("/reconciliation/runs", { admin: true });
     expect((badKey as { message: string }).message).toBe("Missing or wrong API key");
+    vi.stubGlobal("fetch", reply(404, { detail: "No finding 7" }));
+    const gone = await apiPost("/reconciliation/findings/7/review", { admin: true });
+    expect((gone as { message: string }).message).toBe("No finding 7");
     vi.stubGlobal("fetch", reply(404, { detail: "No payment" }));
     const plain = await apiPost("/payments/x/capture");
     expect((plain as { message: string }).message).toBe("No payment");
