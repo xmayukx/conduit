@@ -87,6 +87,8 @@ async def test_health_checks_and_webhooks_need_no_key(api):
         "guard:admin:" + "k" * 20,
         "Guard:write:" + "k" * 20,
         "guard:write:short",
+        "guard:write: " + "k" * 20,
+        "guard:write:" + "é" * 20,
         f"a:write:{GUARD},a:read:{OTHER}",
         f"a:write:{GUARD},b:read:{GUARD}",
     ],
@@ -99,3 +101,26 @@ def test_a_bad_key_list_stops_the_app_without_printing_the_key(raw):
 
 def test_no_keys_means_no_callers():
     assert parse_api_keys("") == ()
+
+
+async def test_a_path_prefix_does_not_let_a_read_key_pay(sessionmaker, provider):
+    app = create_app(
+        Settings(api_keys=KEYS),
+        redis=fakeredis.FakeAsyncRedis(decode_responses=True),
+        provider=provider,
+        sessionmaker=sessionmaker,
+    )
+    transport = httpx.ASGITransport(app=app, root_path="/api")
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as c:
+        r = await c.post(
+            "/api/payments",
+            json={"amount": 1, "currency": "usd"},
+            headers=bearer(VIEWER, "a"),
+        )
+    assert r.status_code == 403
+    assert provider.calls == []
+
+
+@pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json"])
+async def test_the_api_docs_are_off_when_keys_are_set(api, path):
+    assert (await api.get(path)).status_code == 404

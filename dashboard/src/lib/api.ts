@@ -87,7 +87,10 @@ export async function apiPost<T>(
   }
   const data = await readBody(response);
   if (!response.ok) {
-    const adminOff = options.admin && (response.status === 404 || response.status === 401);
+    const adminOff =
+      options.admin &&
+      (response.status === 404 ||
+        (response.status === 401 && describeError(401, data) === "Bad admin token"));
     return {
       ok: false,
       status: response.status,
