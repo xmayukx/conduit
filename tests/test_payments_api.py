@@ -2,6 +2,9 @@ import itertools
 
 import pytest
 
+from conduit.providers.base import ProviderResult
+from conduit.providers.mock import MockProvider
+
 _n = itertools.count()
 
 
@@ -108,3 +111,84 @@ async def test_unsupported_currency_is_rejected_with_a_clear_message(client, cod
 async def test_supported_currencies_are_accepted_in_any_case(client, code, expected):
     p = await create(client, currency=code)
     assert p["currency"] == expected
+
+
+class CaptureTroubleProvider(MockProvider):
+    """Takes the money, but the first `lost` capture replies never arrive."""
+
+    def __init__(self, lost: int):
+        super().__init__()
+        self.lost = lost
+        self.keys: list[str] = []
+
+    async def capture(self, **kw):
+        self.keys.append(kw["idempotency_key"])
+        result = await super().capture(**kw)
+        if self.lost:
+            self.lost -= 1
+            return ProviderResult(False, error_code="timeout", soft=True, ambiguous=True)
+        return result
+
+
+@pytest.mark.parametrize("provider", [CaptureTroubleProvider(lost=1)])
+async def test_a_lost_capture_reply_is_settled_with_the_same_key(client, provider):
+    p = await create(client)
+    r = await client.post(f"/payments/{p['id']}/capture")
+    assert r.json()["status"] == "captured"
+    assert len(provider.keys) == 2 and len(set(provider.keys)) == 1
+
+
+@pytest.mark.parametrize("provider", [CaptureTroubleProvider(lost=2)])
+async def test_when_every_reply_is_lost_the_provider_is_asked(client, provider):
+    p = await create(client)
+    assert (await client.post(f"/payments/{p['id']}/capture")).json()["status"] == "captured"
+
+
+class SilentProvider(CaptureTroubleProvider):
+    """Loses the replies and cannot say what happened either."""
+
+    async def capture_state(self, *, reference):
+        return "unknown"
+
+
+@pytest.mark.parametrize("provider", [SilentProvider(lost=2)])
+async def test_an_unconfirmed_capture_never_fails_the_payment(client, provider):
+    p = await create(client)
+    headers = {"Idempotency-Key": "capture-1"}
+    r = await client.post(f"/payments/{p['id']}/capture", headers=headers)
+    assert r.status_code == 502
+    assert "not confirmed" in r.json()["detail"]
+    assert (await client.get(f"/payments/{p['id']}")).json()["status"] == "authorized"
+    assert (await client.get(f"/payments/{p['id']}/ledger")).json()["transactions"] == []
+    # The same request again is not replayed from the failure: it really captures.
+    r = await client.post(f"/payments/{p['id']}/capture", headers=headers)
+    assert r.json()["status"] == "captured"
+    assert len(set(provider.keys)) == 1
+
+
+class RefusingProvider(MockProvider):
+    """Answers every capture with a refusal, after doing `then` to the money."""
+
+    def __init__(self, then: str):
+        super().__init__()
+        self.then = then
+
+    async def capture(self, *, reference, **kw):
+        await self._update(reference, status=self.then)
+        return ProviderResult(False, error_code="refused")
+
+
+@pytest.mark.parametrize(
+    ("provider", "code", "status"),
+    [
+        (RefusingProvider("captured"), 200, "captured"),  # "already captured"
+        (RefusingProvider("authorized"), 502, "authorized"),  # bad key, still in progress
+        (RefusingProvider("canceled"), 200, "failed"),  # the hold expired
+    ],
+)
+async def test_a_refused_capture_is_judged_by_where_the_money_is(client, provider, code, status):
+    p = await create(client)
+    assert (await client.post(f"/payments/{p['id']}/capture")).status_code == code
+    assert (await client.get(f"/payments/{p['id']}")).json()["status"] == status
+    ledger = (await client.get(f"/payments/{p['id']}/ledger")).json()
+    assert len(ledger["transactions"]) == (1 if status == "captured" else 0)

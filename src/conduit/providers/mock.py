@@ -61,6 +61,11 @@ class MockProvider(PaymentProvider):
             await self._update(reference, status="captured")
         return result
 
+    async def capture_state(self, *, reference):
+        record = None if self.down else await self.store.get(reference)
+        states = {"captured": "captured", "authorized": "held", "canceled": "released"}
+        return states.get(record.status, "unknown") if record else "unknown"
+
     async def cancel(self, *, payment_id, reference, idempotency_key):
         result = await self._run("cancel", payment_id)
         if result.ok:

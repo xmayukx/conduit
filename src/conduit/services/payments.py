@@ -286,17 +286,40 @@ class PaymentService:
     async def capture(self, payment_id: str) -> Payment:
         payment = await self.get_locked(payment_id)
         assert_transition(payment.status, Status.CAPTURED)  # reject before any provider call
-        result = await self._provider(payment.provider).capture(
-            payment_id=payment.id,
-            reference=payment.provider_ref,
-            amount=payment.amount,
-            currency=payment.currency,
-            idempotency_key=f"{payment.id}:capture",
-        )
+        impl = self._provider(payment.provider)
+
+        async def call():
+            return await impl.capture(
+                payment_id=payment.id,
+                reference=payment.provider_ref,
+                amount=payment.amount,
+                currency=payment.currency,
+                idempotency_key=f"{payment.id}:capture",
+            )
+
+        result = await call()
+        if not result.ok and result.soft and result.ambiguous:
+            result = await call()
         if result.ok:
             await self.transition(payment, Status.CAPTURED)
-        else:
+            return payment
+
+        # An error does not prove the money stayed put: a repeat of a capture that worked is
+        # refused, and a request still running answers with a conflict. Ask where it is.
+        state = await impl.capture_state(reference=payment.provider_ref)
+        if state == "captured":
+            await self.transition(payment, Status.CAPTURED, "capture confirmed by the provider")
+        elif state == "released":
             await self.transition(payment, Status.FAILED, result.error_code)
+        else:
+            # "failed" is final, so it needs the provider to say the hold is gone.
+            log.warning(
+                "capture of %s not confirmed: %s (money %s)", payment.id, result.error_code, state
+            )
+            outcome = "did not go through" if state == "held" else "is not confirmed, retry it"
+            raise ProviderError(
+                f"Capture {outcome} ({result.error_code}); the payment is still authorized"
+            )
         return payment
 
     async def cancel(self, payment_id: str) -> Payment:
